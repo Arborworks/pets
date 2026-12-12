@@ -1,0 +1,507 @@
+package dev.danielstephenson.arbor.pets;
+
+import dev.danielstephenson.arbor.api.ArborMod;
+import dev.danielstephenson.arbor.api.ArgType;
+import dev.danielstephenson.arbor.api.CommandSender;
+import dev.danielstephenson.arbor.api.DamageEvent;
+import dev.danielstephenson.arbor.api.EntityDeath;
+import dev.danielstephenson.arbor.api.EntityHandle;
+import dev.danielstephenson.arbor.api.EntityInteractEvent;
+import dev.danielstephenson.arbor.api.EntityRef;
+import dev.danielstephenson.arbor.api.Location;
+import dev.danielstephenson.arbor.api.ModContext;
+import dev.danielstephenson.arbor.api.ModLogger;
+import dev.danielstephenson.arbor.api.Player;
+import dev.danielstephenson.arbor.api.Server;
+import dev.danielstephenson.arbor.pets.petcore.Access;
+import dev.danielstephenson.arbor.pets.petcore.FollowController;
+import dev.danielstephenson.arbor.pets.petcore.FollowRules;
+import dev.danielstephenson.arbor.pets.petcore.Naming;
+import dev.danielstephenson.arbor.pets.petcore.PetMode;
+import dev.danielstephenson.arbor.pets.petcore.PetRecord;
+import dev.danielstephenson.arbor.pets.petcore.Taming;
+import dev.danielstephenson.arbor.pets.petcore.Vec3;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * A port of the Spigot plugin Wild Pets (Dans-Plugins), written from its documented behaviour: tame a mob
+ * with {@code /pets tame} and a right-click, then command it (follow, stay, call, locate), lock it against
+ * other players and keep it safe from their damage. A tamed mob is kept from despawning and carries its
+ * name; its record (owner, mode, lock, last position) lives in {@code arbor-data/pets/}, keyed by the
+ * entity's uuid. The rules (who may tame, interact, command or rename; name checks; when a following pet
+ * is teleported) are pet-core's; this class only reads the game and acts on its decisions. Nothing is added to the entity beyond vanilla flags (name, persistence, NoAI), so without
+ * the mod the world still loads; {@code /pets release-all} clears those flags first.
+ */
+public final class Pets implements ArborMod {
+    private static final String HELP = "/pets tame [cancel] | select <name> | list | info | rename <name> | follow | stay | wander"
+            + " | call | locate | lock | unlock | setfree | release-all [all]";
+
+    private ModLogger log;
+    private ModContext ctx;
+    private PetBook book;
+    private int petLimit;
+    private double followDistance;
+    private final Set<UUID> taming = new HashSet<>();
+    private final Map<UUID, FollowController> brains = new HashMap<>();
+    private FollowRules followRules;
+
+    @Override
+    public String id() {
+        return "pets";
+    }
+
+    @Override
+    public void onLoad(ModContext context) {
+        ctx = context;
+        log = context.logger();
+        petLimit = Math.max(1, context.config().getInt("pet-limit", 10));
+        followDistance = Math.max(2, context.config().getInt("follow-distance", 10));
+        followRules = new FollowRules();
+        followRules.teleportDistance = followDistance;
+        book = new PetBook(context.serverData(), log);
+
+        context.events().onBeforeEntityInteract(this::interact);
+        context.events().onBeforeEntityDamage(this::damage);
+        context.events().onEntityDeath(this::died);
+        context.events().onWorldSaved(w -> book.flush());
+        context.events().onServerStopping(s -> book.flush());
+        context.scheduler().runEvery(20, this::upkeep);
+        context.commands().command("pets").optionalArgument("sub", ArgType.WORD)
+                .optionalArgument("arg", ArgType.TEXT).executes(this::command);
+        log.info("loaded: /pets (" + book.all().size() + " pets on record, game " + context.gameVersion() + ")");
+    }
+
+    private Server server() {
+        return ctx.server();
+    }
+
+    /** Replies and writes the same line to the server log (the real-server check reads the log). */
+    private void say(CommandSender sender, String message) {
+        sender.reply(message);
+        log.info("reply to " + sender.name() + ": " + message);
+    }
+
+    private void tell(Player player, String message) {
+        player.sendMessage(message);
+        log.info("message to " + player.name() + ": " + message);
+    }
+
+    // ---- events ----
+
+    private void interact(EntityInteractEvent e) {
+        Player who = e.player();
+        Optional<PetRecord> known = book.get(e.target().uuid());
+        if (known.isPresent()) {
+            PetRecord pet = known.get();
+            if (Access.authorize(Access.Command.VIEW, pet, who.uuid().toString(), null) != Access.Result.OK) {
+                e.cancel();
+                if (e.hand().equals("MAIN_HAND")) {
+                    tell(who, pet.name + " is locked by " + ownerName(pet) + ".");
+                }
+                log.info("refused " + who.name() + " interacting with pet " + pet.name + " (locked, owner " + ownerName(pet) + ")");
+                return;
+            }
+            if (!Access.isOwner(pet, who.uuid().toString())) {
+                return;
+            }
+            if (e.hand().equals("MAIN_HAND")) {
+                if (taming.remove(who.uuid())) {
+                    tell(who, pet.name + " is already your pet.");
+                    return;
+                }
+                if (!book.selectedOf(who.uuid()).map(p -> p.id).equals(Optional.of(pet.id))) {
+                    book.select(who.uuid(), UUID.fromString(pet.id));
+                    tell(who, "Selected " + pet.name + ".");
+                    log.info(who.name() + " selected " + pet.name + " by right-click");
+                }
+            }
+            return;
+        }
+        if (e.hand().equals("MAIN_HAND") && taming.remove(who.uuid())) {
+            e.cancel();   // taming is the whole click: no saddle, no milking
+            tame(who, e.target());
+        }
+    }
+
+    private void tame(Player who, EntityHandle target) {
+        Taming.Request q = new Taming.Request();
+        q.tameable = !target.isPlayer();
+        q.petCount = book.ownedBy(who.uuid()).size();
+        q.petLimit = petLimit;
+        String kind = shortType(target.typeId());
+        switch (Taming.check(q)) {
+            case NOT_TAMEABLE -> tell(who, "You cannot tame a player.");
+            case AT_LIMIT -> tell(who, "You already have " + petLimit + " pets (the limit).");
+            case OK -> {
+                if (!target.setPersistent(true)) {
+                    tell(who, "A " + kind + " cannot be tamed.");
+                    return;
+                }
+                String name = freeName(who, capitalise(kind));
+                target.setCustomName(name);
+                target.setCustomNameVisible(true);
+                Location at = target.location();
+                PetRecord pet = new PetRecord();
+                pet.id = target.uuid().toString();
+                pet.owner = who.uuid().toString();
+                pet.name = name;
+                pet.kind = kind;
+                pet.mode = PetMode.WANDER;
+                pet.extra.put("ownerName", who.name());
+                book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
+                book.put(pet);
+                book.select(who.uuid(), target.uuid());
+                tell(who, "You tamed the " + kind + ". It is called " + name + ".");
+                log.info(who.name() + " tamed " + target.typeId() + " as " + name + " (" + pet.id + "), persistent "
+                        + target.persistent());
+            }
+            default -> tell(who, "You cannot tame that.");
+        }
+    }
+
+    private void damage(DamageEvent e) {
+        Optional<PetRecord> known = book.get(e.entity().uuid());
+        if (known.isEmpty()) {
+            return;
+        }
+        PetRecord pet = known.get();
+        Optional<Player> hitter = e.attacker().or(e::directAttacker).flatMap(EntityRef::player);
+        if (hitter.isPresent() && !Access.isOwner(pet, hitter.get().uuid().toString())) {
+            e.cancel();
+            log.info("protected pet " + pet.name + " from " + hitter.get().name() + " (" + e.damageType() + ")");
+        }
+    }
+
+    private void died(EntityDeath d) {
+        Optional<PetRecord> known = book.get(d.entity().uuid());
+        if (known.isEmpty()) {
+            return;
+        }
+        PetRecord pet = known.get();
+        book.remove(UUID.fromString(pet.id));
+        brains.remove(UUID.fromString(pet.id));
+        log.info("pet " + pet.name + " (" + pet.id + ") died: record removed");
+        server().player(UUID.fromString(pet.owner)).ifPresent(p -> p.sendMessage("Your pet " + pet.name + " has died."));
+    }
+
+    /** Once a second: note where loaded pets are; pet-core's follow controller says when to bring one to its owner. */
+    private void upkeep() {
+        for (PetRecord pet : book.all()) {
+            UUID id = UUID.fromString(pet.id);
+            Optional<EntityHandle> live = server().entity(id).filter(EntityHandle::alive);
+            if (live.isEmpty()) {
+                continue;
+            }
+            EntityHandle entity = live.get();
+            Location at = entity.location();
+            book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
+            if (pet.mode != PetMode.FOLLOW) {
+                continue;
+            }
+            server().player(UUID.fromString(pet.owner)).ifPresent(owner -> {
+                Location to = owner.location();
+                if (!to.dimension().equals(at.dimension())) {
+                    entity.teleport(to);
+                    return;
+                }
+                FollowController.Input in = new FollowController.Input();
+                in.mode = pet.mode;
+                in.pet = new Vec3(at.x(), at.y(), at.z());
+                in.owner = new Vec3(to.x(), to.y(), to.z());
+                in.followDistance = followDistance;
+                FollowController.Decision d = brains.computeIfAbsent(id, k -> new FollowController(k.hashCode(), followRules))
+                        .tick(in, 1.0);
+                if (d.act == FollowController.Act.TELEPORT) {
+                    entity.teleport(new Location(to.dimension(), d.target.x, d.target.y, d.target.z, to.yaw(), to.pitch()));
+                    log.info(pet.name + " follow: teleported to owner (" + d.reason + ")");
+                }
+            });
+        }
+    }
+
+    // ---- commands ----
+
+    private void command(CommandSender s) {
+        String sub = s.args().has("sub") ? s.args().string("sub").toLowerCase(Locale.ROOT) : "help";
+        String arg = s.args().has("arg") ? s.args().string("arg").trim() : "";
+        Optional<Player> who = s.player();
+        if (sub.equals("help")) {
+            say(s, "Pets: " + HELP);
+        } else if (sub.equals("release-all")) {
+            releaseAll(s, arg);
+        } else if (who.isEmpty()) {
+            say(s, "Only players have pets (the console can use /pets release-all all).");
+        } else {
+            playerCommand(s, who.get(), sub, arg);
+        }
+    }
+
+    private void playerCommand(CommandSender s, Player p, String sub, String arg) {
+        switch (sub) {
+            case "tame" -> {
+                if (arg.equalsIgnoreCase("cancel")) {
+                    say(s, taming.remove(p.uuid()) ? "Taming cancelled." : "You were not taming.");
+                } else {
+                    taming.add(p.uuid());
+                    say(s, "Right-click the mob you want to tame (/pets tame cancel to stop).");
+                }
+            }
+            case "list" -> list(s, p);
+            case "select" -> select(s, p, arg);
+            case "info", "rename", "follow", "stay", "wander", "call", "locate", "lock", "unlock", "setfree" ->
+                    selectedCommand(s, p, sub, arg);
+            default -> say(s, "Unknown /pets subcommand: '" + sub + "'. " + HELP);
+        }
+    }
+
+    private void list(CommandSender s, Player p) {
+        List<PetRecord> mine = book.ownedBy(p.uuid());
+        if (mine.isEmpty()) {
+            say(s, "You have no pets. Use /pets tame, then right-click a mob.");
+            return;
+        }
+        String marked = book.selectedOf(p.uuid()).map(r -> r.name).orElse("");
+        say(s, "Your pets (" + mine.size() + "/" + petLimit + "):");
+        for (PetRecord pet : mine) {
+            say(s, " - " + pet.name + " (" + shortType(pet.kind) + ", " + modeName(pet)
+                    + (pet.locked ? ", locked" : "") + (pet.name.equals(marked) ? ", selected" : "") + ")");
+        }
+    }
+
+    private void select(CommandSender s, Player p, String arg) {
+        if (arg.isEmpty()) {
+            say(s, "Usage: /pets select <name>, or right-click one of your pets.");
+            return;
+        }
+        Optional<PetRecord> pet = book.named(p.uuid(), firstWord(arg));
+        if (pet.isEmpty()) {
+            say(s, "You have no pet called '" + firstWord(arg) + "'.");
+            return;
+        }
+        book.select(p.uuid(), UUID.fromString(pet.get().id));
+        say(s, "Selected " + pet.get().name + ".");
+    }
+
+    private static Access.Command commandOf(String sub) {
+        return switch (sub) {
+            case "info" -> Access.Command.VIEW;
+            case "follow" -> Access.Command.FOLLOW;
+            case "stay" -> Access.Command.STAY;
+            case "wander" -> Access.Command.WANDER;
+            case "call" -> Access.Command.CALL;
+            case "rename" -> Access.Command.RENAME;
+            case "lock" -> Access.Command.LOCK;
+            case "unlock" -> Access.Command.UNLOCK;
+            case "setfree" -> Access.Command.RELEASE;
+            default -> Access.Command.VIEW;   // locate: reading where it is
+        };
+    }
+
+    private void selectedCommand(CommandSender s, Player p, String sub, String arg) {
+        Optional<PetRecord> sel = book.selectedOf(p.uuid());
+        if (sel.isEmpty()) {
+            say(s, "Select a pet first: /pets select <name> or right-click one.");
+            return;
+        }
+        PetRecord pet = sel.get();
+        if (Access.authorize(commandOf(sub), pet, p.uuid().toString(), null) != Access.Result.OK) {
+            say(s, pet.name + " is not yours to command.");
+            return;
+        }
+        Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
+        switch (sub) {
+            case "info" -> info(s, pet, live);
+            case "rename" -> rename(s, p, pet, firstWord(arg), live);
+            case "locate" -> locate(s, pet, live);
+            case "lock", "unlock" -> {
+                boolean lock = sub.equals("lock");
+                pet.locked = lock;
+                book.changed();
+                say(s, pet.name + " is now " + (lock ? "locked: only you can interact with it." : "unlocked."));
+                log.info(p.name() + (lock ? " locked " : " unlocked ") + pet.name);
+            }
+            default -> {
+                if (live.isEmpty()) {
+                    say(s, pet.name + " cannot be found: it is not loaded (last seen " + lastSeen(pet) + ").");
+                } else {
+                    reach(s, p, pet, live.get(), sub);
+                }
+            }
+        }
+    }
+
+    /** Commands that need the pet's live entity. */
+    private void reach(CommandSender s, Player p, PetRecord pet, EntityHandle entity, String sub) {
+        switch (sub) {
+            case "follow" -> {
+                Access.setMode(pet, PetMode.FOLLOW, null);
+                entity.setAiEnabled(true);
+                book.changed();
+                say(s, pet.name + " will follow you.");
+                log.info(pet.name + " mode follow");
+            }
+            case "wander" -> {
+                Access.setMode(pet, PetMode.WANDER, null);
+                entity.setAiEnabled(true);
+                book.changed();
+                say(s, pet.name + " will wander freely.");
+                log.info(pet.name + " mode wander");
+            }
+            case "stay" -> {
+                Location at = entity.location();
+                Access.setMode(pet, PetMode.STAY, new Vec3(at.x(), at.y(), at.z()));
+                entity.setAiEnabled(false);
+                book.changed();
+                say(s, pet.name + " will stay here.");
+                log.info(pet.name + " mode stay: ai enabled " + entity.aiEnabled());
+            }
+            case "call" -> {
+                boolean ok = entity.teleport(p.location());
+                say(s, ok ? pet.name + " came to you." : pet.name + " could not be teleported.");
+                log.info(pet.name + " called: teleported " + ok);
+            }
+            case "setfree" -> {
+                clearFlags(entity);
+                book.remove(UUID.fromString(pet.id));
+                say(s, pet.name + " is free.");
+                log.info(p.name() + " set " + pet.name + " free");
+            }
+            default -> say(s, "Unknown /pets subcommand: '" + sub + "'.");
+        }
+    }
+
+    private void info(CommandSender s, PetRecord pet, Optional<EntityHandle> live) {
+        say(s, pet.name + ": " + shortType(pet.kind) + ", owner " + ownerName(pet) + ", "
+                + modeName(pet) + (pet.locked ? ", locked" : ", unlocked")
+                + (live.isPresent() ? ", loaded" : ", not loaded"));
+    }
+
+    private void locate(CommandSender s, PetRecord pet, Optional<EntityHandle> live) {
+        if (live.isPresent()) {
+            Location at = live.get().location();
+            say(s, pet.name + " is at " + where(at.dimension(), at.x(), at.y(), at.z()) + ".");
+        } else {
+            say(s, pet.name + " is not loaded; last seen at " + lastSeen(pet) + ".");
+        }
+    }
+
+    private void rename(CommandSender s, Player p, PetRecord pet, String raw, Optional<EntityHandle> live) {
+        Naming.Validation v = Naming.validate(raw, book.namesOf(p.uuid(), pet), Naming.Rules.DEFAULT);
+        switch (v.result) {
+            case EMPTY -> say(s, "Usage: /pets rename <name>");
+            case TOO_LONG -> say(s, "That name is too long (at most " + Naming.Rules.DEFAULT.maxLength + " characters).");
+            case RESERVED -> say(s, "That name is reserved.");
+            case TAKEN -> say(s, "You already have a pet called " + v.name + ".");
+            default -> {
+                if (live.isEmpty()) {
+                    say(s, pet.name + " is not loaded and cannot be renamed now.");
+                    return;
+                }
+                String old = pet.name;
+                live.get().setCustomName(v.name);
+                pet.name = v.name;
+                book.changed();
+                say(s, old + " is now called " + v.name + ".");
+                log.info(p.name() + " renamed " + old + " to " + v.name + ": custom name " + live.get().customName().orElse("(none)"));
+            }
+        }
+    }
+
+    /**
+     * Gives mobs back to vanilla: clears the name, persistence, NoAI and Invulnerable that this mod set, then
+     * forgets the record. By default only the sender's pets; {@code all} (operators, level 3) is every pet.
+     * A pet in an unloaded chunk cannot be reached: its record is kept so the command can be run again.
+     */
+    private void releaseAll(CommandSender s, String arg) {
+        boolean everyone = arg.equalsIgnoreCase("all");
+        if (everyone && !s.hasPermission(3)) {
+            say(s, "Only an administrator (level 3) can release everyone's pets.");
+            return;
+        }
+        Optional<Player> who = s.player();
+        if (!everyone && who.isEmpty()) {
+            say(s, "From the console use /pets release-all all.");
+            return;
+        }
+        int released = 0;
+        int unreachable = 0;
+        for (PetRecord pet : book.all()) {
+            if (!everyone && Access.authorize(Access.Command.RELEASE, pet, who.get().uuid().toString(), null) != Access.Result.OK) {
+                continue;
+            }
+            Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
+            if (live.isPresent()) {
+                clearFlags(live.get());
+                book.remove(UUID.fromString(pet.id));
+                released++;
+            } else {
+                unreachable++;
+            }
+        }
+        say(s, "Released " + released + " pets (name, persistence, NoAI and Invulnerable cleared)"
+                + (unreachable > 0 ? "; " + unreachable + " not loaded were kept: run it again near them." : "."));
+        log.info("release-all by " + s.name() + (everyone ? " (all)" : "") + ": released " + released + ", unreachable " + unreachable);
+    }
+
+    private static void clearFlags(EntityHandle e) {
+        e.clearCustomName();
+        e.setCustomNameVisible(false);
+        e.setPersistent(false);
+        e.setAiEnabled(true);
+        e.setInvulnerable(false);
+    }
+
+    // ---- small helpers ----
+
+    private String freeName(Player owner, String base) {
+        List<String> taken = book.namesOf(owner.uuid(), null);
+        String name = base;
+        for (int n = 2; Naming.validate(name, taken, Naming.Rules.DEFAULT).result == Naming.Result.TAKEN; n++) {
+            name = base + n;
+        }
+        Naming.Validation v = Naming.validate(name, taken, Naming.Rules.DEFAULT);
+        return v.result == Naming.Result.OK ? v.name : Naming.defaultName(owner.name(), Naming.Rules.DEFAULT);
+    }
+
+    private static String ownerName(PetRecord pet) {
+        return pet.extra.getOrDefault("ownerName", "its owner");
+    }
+
+    private static String modeName(PetRecord pet) {
+        return pet.mode.name().toLowerCase(Locale.ROOT);
+    }
+
+    private static String lastSeen(PetRecord pet) {
+        String[] xyz = pet.extra.getOrDefault("pos", "0,0,0").split(",");
+        try {
+            return where(pet.extra.getOrDefault("dim", "?"), Double.parseDouble(xyz[0]), Double.parseDouble(xyz[1]), Double.parseDouble(xyz[2]));
+        } catch (RuntimeException e) {
+            return "an unknown place";
+        }
+    }
+
+    private static String shortType(String typeId) {
+        return typeId.substring(typeId.indexOf(':') + 1);
+    }
+
+    private static String capitalise(String s) {
+        String word = s.replace("_", "");
+        return word.isEmpty() ? "Pet" : Character.toUpperCase(word.charAt(0)) + word.substring(1);
+    }
+
+    private static String firstWord(String s) {
+        int i = s.indexOf(' ');
+        return i < 0 ? s : s.substring(0, i);
+    }
+
+    private static String where(String dim, double x, double y, double z) {
+        return String.format(Locale.ROOT, "%.0f, %.0f, %.0f in %s", x, y, z, dim);
+    }
+}
