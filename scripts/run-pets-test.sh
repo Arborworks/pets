@@ -26,8 +26,7 @@ arbor_port_free "$PORT" || { echo "port $PORT is in use; set ARBOR_PORT" >&2; ex
 arbor_prepare_dir "$DIR" "$PORT" 1
 rm -f "$DIR"/mods/*.jar
 cp "$HERE/build/libs/pets.jar" "$DIR/mods/"
-# Until the Arbor that carries requires-arbor=0.4.0 is released, a checkout may report an older version and
-# refuse the mod: ARBOR_TEST_REQUIRES=<that version> rewrites requires-arbor in the COPY under test only.
+# An Arbor checkout between releases may report an older version than requires-arbor and refuse the mod: ARBOR_TEST_REQUIRES=<that version> rewrites requires-arbor in the COPY under test only.
 if [ -n "${ARBOR_TEST_REQUIRES:-}" ]; then
   python3 -I - "$DIR/mods/pets.jar" "$ARBOR_TEST_REQUIRES" <<'PY'
 import sys, zipfile, shutil, re

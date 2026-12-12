@@ -5,9 +5,8 @@ A port of the Spigot plugin [Wild Pets](https://github.com/Dans-Plugins/Wild-Pet
 against other players. This is a clean-room rewrite from the plugin's documented behaviour (its commands and
 user guide); none of its code is used. Wild Pets is GPL-licensed and credit for the design is its authors'.
 
-**Needs the unreleased Arbor A2/A3 API** (`EntityHandle`, `DamageEvent.attacker()`, `Events.onBeforeEntityInteract`).
-The jar says `requires-arbor=0.4.0`; until an Arbor with those lands in a release, build and run it against an
-Arbor checkout (`ARBOR_REPO=...`, see `check.sh`).
+**Needs Arbor 0.5.0 or later** (`EntityHandle`, `DamageEvent.attacker()`, `Events.onBeforeEntityInteract`);
+the jar says `requires-arbor=0.5.0`.
 
 ## Commands
 
