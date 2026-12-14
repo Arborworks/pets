@@ -7,7 +7,8 @@
 #     ARBOR_SERVER_DIR=<empty folder with the accepted eula.txt> scripts/run-pets-test.sh
 #
 # 1. Tame by right-click, rename, stay (NoAI set on the real entity), lock: the other player's click is
-#    refused and the other player's damage is cancelled; a second pet's death removes its record.
+#    refused and the other player's damage is cancelled; a second pet's death removes its record;
+#    /pets setfree asks first (confirm without a request does nothing) and only the confirm frees the pet.
 # 2. Same world after a restart: the record and the lock survived; release-all clears the flags.
 # 3. The mod removed (the plain game): the world loads with no ERROR line.
 # Loopback only (127.0.0.1), offline mode; the server is stopped by its own PID every time.
@@ -176,6 +177,25 @@ echo "kill @e[tag=petb,limit=1]" >&3
 wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
 
+# setfree asks first: nothing happens until the same command plus confirm
+echo "execute at PetOwner run summon minecraft:pig ~1 ~ ~2 {Tags:[\"petc\"]}" >&3
+for _ in $(seq 1 30); do [ "$(grep -c 'added (pig)' owner.log)" -ge 3 ] && break; sleep 1; done
+sleep 1
+as PetOwner pets tame
+wait_for 'Right-click the mob you want to tame' 20
+cue PetOwner interact
+for _ in $(seq 1 30); do [ "$(grep -c 'PetOwner tamed minecraft:pig' console.log)" -ge 3 ] && break; sleep 1; done
+[ "$(grep -c 'PetOwner tamed minecraft:pig' console.log)" -ge 3 ] || { echo "third pet was not tamed" >&2; exit 1; }
+as PetOwner pets setfree confirm
+wait_for 'Nothing to confirm: run /pets setfree first' 20
+as PetOwner pets setfree
+wait_for 'PetOwner was asked to confirm setting Pig free' 20
+if grep -q 'PetOwner set Pig free' console.log; then echo "setfree acted without confirm" >&2; exit 1; fi
+as PetOwner pets list
+wait_for ' - Pig (pig, .*selected)' 20
+as PetOwner pets setfree confirm
+wait_for 'PetOwner set Pig free' 20
+echo "proof: setfree asked first and only confirm freed the pet"
 # a wolf with a fixed uuid, left wild in the world; its pet record is seeded below, before the restart
 echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {UUID:[I;1578762240,16384,-2147483648,7],Tags:[\"petwolf\"]}" >&3
 sleep 2

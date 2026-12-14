@@ -47,7 +47,7 @@ public final class Pets implements ArborMod {
             "/pets list - your pets; /pets select <name> - pick one (or right-click it)",
             "/pets follow | stay | wander - what the selected pet does; /pets call - bring it to you",
             "/pets info | locate | rename <name> - about the selected pet",
-            "/pets lock | unlock - let others interact or not; /pets setfree - give it up for good",
+            "/pets lock | unlock - let others interact or not; /pets setfree - give it up for good (asks you to confirm)",
             "/pets release-all [all] - free all your pets (all: administrators, everyone's)");
 
 
@@ -102,6 +102,8 @@ public final class Pets implements ArborMod {
             log.info(book.pendingCount() + " pets are pending release (freed when their chunk next loads)");
         }
     }
+
+    private final Confirm confirm = new Confirm();
 
     private Server server() {
         return ctx.server();
@@ -552,6 +554,22 @@ public final class Pets implements ArborMod {
                 }
                 say(s, pet.name + " is now " + (lock ? "locked: only you can interact with it." : "unlocked."));
                 log.info(p.name() + (lock ? " locked " : " unlocked ") + pet.name);
+            }
+            case "setfree" -> {
+                String target = "setfree " + pet.id;
+                if (!firstWord(arg).equalsIgnoreCase("confirm")) {
+                    confirm.ask(p.uuid(), target);
+                    Confirm.prompt(p, "Set " + pet.name + " free? It becomes a normal mob again and is no longer yours or protected. "
+                            + "This cannot be undone.", "pets setfree confirm");
+                    log.info(p.name() + " was asked to confirm setting " + pet.name + " free");
+                } else if (!confirm.take(p.uuid(), target)) {
+                    say(s, "Nothing to confirm: run /pets setfree first (a request lasts " + Confirm.TTL_SECONDS
+                            + " seconds). " + pet.name + " is still yours.");
+                } else if (live.isEmpty()) {
+                    say(s, pet.name + " cannot be found: it is not loaded (last seen " + lastSeen(pet) + ").");
+                } else {
+                    reach(s, p, pet, live.get(), sub);
+                }
             }
             default -> {
                 if (live.isEmpty()) {

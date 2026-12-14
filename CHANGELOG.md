@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- `/pets setfree` asks first: the reply has a clickable [Confirm] (or the command to type) that runs `/pets setfree confirm`, valid for 30 seconds for that pet. `confirm` without a request does nothing.
 ## 0.2.1 (2026-12-16)
 
 - Fixed: after a server crash, a pet that had been set free could come back named, frozen and owned by nobody, and a pet that had died could come back without its record. A freed pet is cleaned again when it loads; a dead pet that the older world save brings back is its owner's pet again.
