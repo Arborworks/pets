@@ -4,13 +4,13 @@
    `release-all` keeps its record and must be run again near it, and `locate` can only show the last position
    seen by the once-a-second upkeep. Proposed `Events.onEntityLoad(Consumer<EntityHandle>)` so a mod can re-apply or
    clear flags when a chunk loads.
-2. **No literal subcommands in `CommandBuilder`.** `/pets` is one command with an optional `WORD` and an optional
+2. **`CommandBuilder.literal` exists now (Arbor 0.6.0).** The mod still has the old shape: `/pets` is one command with an optional `WORD` and an optional
    `TEXT`, parsed by hand; tab completion shows no subcommand names and no help per subcommand.
 3. **No per-entity data.** Ownership lives in a side store keyed by uuid, which is right for removal safety, but
    a pet that is cloned or moved to another server loses its record. A tag-based marker works (`EntityHandle.addTag`) but
    the mod avoids it to leave nothing behind.
 4. **Taming needs an item cost and a chance in the original**; the API has no way to take a held stack of a given
-   count from the main hand by vanilla id except `Player.take(id, n)` (any slot). Not needed for M1.
+   count from the main hand by vanilla id except `Player.take(id, n)` (any slot). Partly resolved: `Player.shrinkHeld(int)` (Arbor 0.4.0) takes from the held stack. Not needed for M1.
 5. **No mob owner / sit flags.** Vanilla tameable mobs (wolves, cats, parrots) have an owner and a sitting state
    that `EntityHandle` does not expose, so `stay` is NoAI for every mob, which also stops animations.
 6. **`EntityInteractEvent.hand()` is a `String`** ("MAIN_HAND"), so the caller compares text; an enum would be safer.
