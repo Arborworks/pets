@@ -90,6 +90,10 @@ wait_for 'has the following entity data' 20
 expect 'NoAI: 1b' console.log "NoAI set on the real entity by /pets stay"
 expect 'PersistenceRequired: 1b' console.log "the pet is persistent"
 expect 'CustomName: "Rex"' console.log "the pet carries its name"
+! grep 'has the following entity data' console.log | tail -1 | grep -qiE 'arbor|pets|owner' \
+  || { echo "FAIL: mod data in the pet's own NBT" >&2; exit 1; }
+echo "proof: the pet's live NBT holds no Arbor or pets key (the record is in arbor-data/pets/entities/<uuid>.properties)"
+ls arbor-data/pets/entities/ | grep -q '\.properties$' || { echo "FAIL: no per-entity record file" >&2; exit 1; }
 echo "proof: rename and stay (NoAI: 1b, PersistenceRequired: 1b, CustomName Rex on the live entity)"
 as PetOwner pets info
 wait_for 'Rex: pig, owner PetOwner, stay, unlocked, loaded' 20
@@ -101,6 +105,21 @@ as PetOwner pets follow
 wait_for 'Rex mode follow' 20
 as PetOwner pets call
 wait_for 'Rex called: teleported true' 20
+as PetOwner pets stay
+wait_for 'Rex mode stay: ai enabled false' 20
+
+# follow: the owner is moved 20 blocks away; the pet walks (moveTo), it is not teleported
+as PetOwner pets follow
+wait_for 'Rex mode follow' 20
+echo "execute at @e[tag=petpig,limit=1] run tp PetOwner ~20 ~ ~" >&3
+wait_for 'Rex follow: walking to owner (.*path true)' 40
+for _ in $(seq 1 60); do
+  echo "execute at PetOwner if entity @e[tag=petpig,distance=..6] run say petpig-arrived" >&3; sleep 1
+  grep -q 'petpig-arrived' console.log && break
+done
+grep -q 'petpig-arrived' console.log || { echo "FAIL: the pet never walked up to its owner" >&2; exit 1; }
+! grep -q 'Rex follow: teleported to owner' console.log || { echo "FAIL: the pet was teleported instead of walking" >&2; exit 1; }
+echo "proof: a following pet walked to its owner 20 blocks away with its own navigation (moveTo), no teleport"
 as PetOwner pets stay
 wait_for 'Rex mode stay: ai enabled false' 20
 
@@ -134,12 +153,39 @@ wait_for ' - Pig (pig, wander, selected)' 20
 echo "kill @e[tag=petb,limit=1]" >&3
 wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
+
+# a wolf: the game's own owner and sit flag (vanilla data), AI stays on while it sits
+echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {Tags:[\"petwolf\"]}" >&3
+wait_in owner.log 'bot: entity [0-9]* added (wolf)' 60
+sleep 1
+as PetOwner pets tame
+wait_for 'Right-click the mob you want to tame' 20
+cue PetOwner interact
+wait_for 'PetOwner tamed minecraft:wolf as Wolf' 30
+as PetOwner pets stay
+wait_for 'Wolf mode stay: ai enabled true, sitting true' 20
+echo "data get entity @e[tag=petwolf,limit=1]" >&3
+wait_for 'has the following entity data' 20
+last="$(grep 'has the following entity data' console.log | tail -1)"
+echo "$last" | grep -q 'Sitting: 1b' && echo "$last" | grep -q 'Owner: \[I;' && ! echo "$last" | grep -q 'NoAI: 1b' \
+  || { echo "FAIL: the wolf's own NBT lacks Sitting/Owner or has NoAI" >&2; echo "$last" >&2; exit 1; }
+echo "proof: stay on a wolf uses the game's sit flag (Sitting: 1b, Owner set by the game, NoAI not set)"
+as PetOwner pets follow
+wait_for 'Wolf mode follow' 20
+as PetOwner pets setfree
+wait_for 'PetOwner set Wolf free' 20
+seen_data=$(grep -c 'has the following entity data' console.log)
+echo "data get entity @e[tag=petwolf,limit=1]" >&3
+for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console.log)" -gt "$seen_data" ] && break; sleep 1; done
+last="$(grep 'has the following entity data' console.log | tail -1)"
+echo "$last" | grep -q 'Owner: \[I;' && { echo "FAIL: the freed wolf still has an owner" >&2; exit 1; }
+echo "proof: setfree gave the wolf back (no owner, standing)"
 bots_leave
 stop_server
 grep -E 'pets|arbor' console.log | grep -v hooked | head -40 || true
 ls arbor-data/pets/
-[ "$(cat arbor-data/pets/* | grep -o '"name"' | wc -l)" = 1 ] || { echo "expected exactly one saved pet record" >&2; cat arbor-data/pets/*; exit 1; }
-echo "proof: the data store holds one record (keyed by entity uuid)"
+[ "$(cat arbor-data/pets/entities/* | grep -o '"name"' | wc -l)" = 1 ] || { echo "expected exactly one saved pet record" >&2; cat arbor-data/pets/entities/*; exit 1; }
+echo "proof: the data store holds one record (one file per entity uuid)"
 
 # ---- 2. second run, same world ----
 start_server console2.log
@@ -151,6 +197,8 @@ wait_in thief2.log 'bot: entity [0-9]* added (pig)' 60
 echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 2; cue PetThief interact
 wait_for 'refused PetThief interacting with pet Rex (locked, owner PetOwner)' 30
 echo "proof: after a restart the lock and the record survived"
+wait_for 'pet Rex (.*) loaded: re-attached, mode stay' 30
+echo "proof: after a restart the entity load event found the pet by uuid and re-attached it"
 as PetOwner pets list
 wait_for ' - Rex (pig, stay, locked)' 20
 echo "data merge entity @e[tag=petpig,limit=1] {Invulnerable:1b}" >&3

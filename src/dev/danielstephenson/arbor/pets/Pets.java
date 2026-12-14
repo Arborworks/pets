@@ -2,12 +2,14 @@ package dev.danielstephenson.arbor.pets;
 
 import dev.danielstephenson.arbor.api.ArborMod;
 import dev.danielstephenson.arbor.api.ArgType;
+import dev.danielstephenson.arbor.api.CommandBuilder;
 import dev.danielstephenson.arbor.api.CommandSender;
 import dev.danielstephenson.arbor.api.DamageEvent;
 import dev.danielstephenson.arbor.api.EntityDeath;
 import dev.danielstephenson.arbor.api.EntityHandle;
 import dev.danielstephenson.arbor.api.EntityInteractEvent;
 import dev.danielstephenson.arbor.api.EntityRef;
+import dev.danielstephenson.arbor.api.Hand;
 import dev.danielstephenson.arbor.api.Location;
 import dev.danielstephenson.arbor.api.ModContext;
 import dev.danielstephenson.arbor.api.ModLogger;
@@ -47,8 +49,7 @@ public final class Pets implements ArborMod {
             "/pets info | locate | rename <name> - about the selected pet",
             "/pets lock | unlock - let others interact or not; /pets setfree - give it up for good",
             "/pets release-all [all] - free all your pets (all: administrators, everyone's)");
-    private static final String HELP = "/pets tame [cancel] | select <name> | list | info | rename <name> | follow | stay | wander"
-            + " | call | locate | lock | unlock | setfree | release-all [all]";
+
 
     private ModLogger log;
     private ModContext ctx;
@@ -58,6 +59,8 @@ public final class Pets implements ArborMod {
     private final Set<UUID> taming = new HashSet<>();
     private final Map<UUID, FollowController> brains = new HashMap<>();
     private FollowRules followRules;
+    private final Set<UUID> noPath = new HashSet<>();
+    private final Set<UUID> moveLogged = new HashSet<>();
 
     @Override
     public String id() {
@@ -69,19 +72,21 @@ public final class Pets implements ArborMod {
         ctx = context;
         log = context.logger();
         petLimit = Math.max(1, context.config().getInt("pet-limit", 10));
-        followDistance = Math.max(2, context.config().getInt("follow-distance", 10));
+        followDistance = Math.max(2, context.config().getInt("follow-distance", 4));
         followRules = new FollowRules();
-        followRules.teleportDistance = followDistance;
-        book = new PetBook(context.serverData(), log);
+        followRules.teleportDistance = Math.max(followDistance + 8, context.config().getInt("teleport-distance", 24));
+        book = new PetBook(context, log);
 
         context.events().onBeforeEntityInteract(this::interact);
         context.events().onBeforeEntityDamage(this::damage);
         context.events().onEntityDeath(this::died);
+        context.events().onEntityLoad(this::loaded);
+        context.events().onEntityUnload(this::unloaded);
+        context.events().onEntityRemove(this::removed);
         context.events().onWorldSaved(w -> book.flush());
         context.events().onServerStopping(s -> book.flush());
         context.scheduler().runEvery(20, this::upkeep);
-        context.commands().command("pets").optionalArgument("sub", ArgType.WORD)
-                .optionalArgument("arg", ArgType.TEXT).executes(this::command);
+        registerCommands(context);
         log.info("loaded: /pets (" + book.all().size() + " pets on record, game " + context.gameVersion() + ")");
     }
 
@@ -109,7 +114,7 @@ public final class Pets implements ArborMod {
             PetRecord pet = known.get();
             if (Access.authorize(Access.Command.VIEW, pet, who.uuid().toString(), null) != Access.Result.OK) {
                 e.cancel();
-                if (e.hand().equals("MAIN_HAND")) {
+                if (e.handSide() == Hand.MAIN_HAND) {
                     tell(who, pet.name + " is locked by " + ownerName(pet) + ".");
                 }
                 log.info("refused " + who.name() + " interacting with pet " + pet.name + " (locked, owner " + ownerName(pet) + ")");
@@ -118,7 +123,7 @@ public final class Pets implements ArborMod {
             if (!Access.isOwner(pet, who.uuid().toString())) {
                 return;
             }
-            if (e.hand().equals("MAIN_HAND")) {
+            if (e.handSide() == Hand.MAIN_HAND) {
                 if (taming.remove(who.uuid())) {
                     tell(who, pet.name + " is already your pet.");
                     return;
@@ -131,7 +136,7 @@ public final class Pets implements ArborMod {
             }
             return;
         }
-        if (e.hand().equals("MAIN_HAND") && taming.remove(who.uuid())) {
+        if (e.handSide() == Hand.MAIN_HAND && taming.remove(who.uuid())) {
             e.cancel();   // taming is the whole click: no saddle, no milking
             tame(who, e.target());
         }
@@ -150,6 +155,9 @@ public final class Pets implements ArborMod {
                 if (!target.setPersistent(true)) {
                     tell(who, "A " + kind + " cannot be tamed.");
                     return;
+                }
+                if (target.tameable()) {
+                    target.setOwner(who.uuid());   // the game's own owner and tame flag: vanilla data, saved by the game
                 }
                 String name = freeName(who, capitalise(kind));
                 target.setCustomName(name);
@@ -198,7 +206,65 @@ public final class Pets implements ArborMod {
         server().player(UUID.fromString(pet.owner)).ifPresent(p -> p.sendMessage("Your pet " + pet.name + " has died."));
     }
 
-    /** Once a second: note where loaded pets are; pet-core's follow controller says when to bring one to its owner. */
+    /**
+     * A pet's entity came into a loaded chunk (a restart or a chunk coming back): its record is found by uuid and the
+     * flags the mod keeps on it are applied again (persistence, name, and for a staying pet the game's sit flag or NoAI).
+     */
+    private void loaded(EntityHandle entity) {
+        Optional<PetRecord> known = book.get(entity.uuid());
+        if (known.isEmpty()) {
+            return;
+        }
+        PetRecord pet = known.get();
+        entity.setPersistent(true);
+        UUID owner = PetBook.parse(pet.owner);
+        if (owner != null && entity.tameable() && entity.ownerId().isEmpty()) {
+            entity.setOwner(owner);   // the game lost the owner (a copied or recreated mob): the record puts it back
+        }
+        applyMode(entity, pet);
+        Location at = entity.location();
+        book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
+        log.info("pet " + pet.name + " (" + pet.id + ") loaded: re-attached, mode " + modeName(pet) + ", sitting " + entity.sitting());
+    }
+
+    /** The chunk is going away: remember exactly where the pet was, so /pets locate is right while it is unloaded. */
+    private void unloaded(EntityHandle entity) {
+        book.get(entity.uuid()).ifPresent(pet -> {
+            Location at = entity.location();
+            book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
+            book.flush();
+            brains.remove(entity.uuid());
+            log.info("pet " + pet.name + " (" + pet.id + ") unloaded at " + where(at.dimension(), at.x(), at.y(), at.z()));
+        });
+    }
+
+    /** The entity is gone for good (any cause): forget it. Arbor deletes the per-entity record right after. */
+    private void removed(EntityHandle entity) {
+        book.get(entity.uuid()).ifPresent(pet -> {
+            book.remove(entity.uuid());
+            brains.remove(entity.uuid());
+            log.info("pet " + pet.name + " (" + pet.id + ") removed: record dropped");
+        });
+    }
+
+    /** What a mode means on the live entity: stay = the game's sit flag for wolves, cats and parrots, else NoAI. */
+    private static void applyMode(EntityHandle entity, PetRecord pet) {
+        boolean stay = pet.mode == PetMode.STAY;
+        if (entity.tameable()) {
+            entity.setAiEnabled(true);
+            entity.setSitting(stay);
+        } else {
+            entity.setAiEnabled(!stay);
+        }
+        if (!stay) {
+            entity.stopMoving();
+        }
+    }
+
+    /**
+     * Once a second: note where loaded pets are; pet-core's follow controller decides, and a following pet walks to its
+     * owner with its own navigation ({@code moveTo}); only a pet that is too far or has no path is teleported.
+     */
     private void upkeep() {
         for (PetRecord pet : book.all()) {
             UUID id = UUID.fromString(pet.id);
@@ -223,11 +289,33 @@ public final class Pets implements ArborMod {
                 in.pet = new Vec3(at.x(), at.y(), at.z());
                 in.owner = new Vec3(to.x(), to.y(), to.z());
                 in.followDistance = followDistance;
+                in.pathBroken = noPath.contains(id);
                 FollowController.Decision d = brains.computeIfAbsent(id, k -> new FollowController(k.hashCode(), followRules))
                         .tick(in, 1.0);
-                if (d.act == FollowController.Act.TELEPORT) {
-                    entity.teleport(new Location(to.dimension(), d.target.x, d.target.y, d.target.z, to.yaw(), to.pitch()));
-                    log.info(pet.name + " follow: teleported to owner (" + d.reason + ")");
+                switch (d.act) {
+                    case TELEPORT -> {
+                        entity.teleport(new Location(to.dimension(), d.target.x, d.target.y, d.target.z, to.yaw(), to.pitch()));
+                        noPath.remove(id);
+                        log.info(pet.name + " follow: teleported to owner (" + d.reason + ")");
+                    }
+                    case MOVE -> {
+                        // pet-core speeds are blocks per second; the game's modifier is 1.0 for a normal walk
+                        double modifier = d.speed >= followRules.runSpeed ? 1.4 : 1.0;
+                        boolean ok = entity.moveTo(new Location(to.dimension(), d.target.x, d.target.y, d.target.z, 0f, 0f), modifier);
+                        if (ok) {
+                            noPath.remove(id);
+                        } else {
+                            noPath.add(id);
+                        }
+                        if (moveLogged.add(id)) {
+                            log.info(pet.name + " follow: walking to owner (" + d.reason + ", path " + ok + ")");
+                        }
+                    }
+                    default -> {
+                        if (entity.moving()) {
+                            entity.stopMoving();
+                        }
+                    }
                 }
             });
         }
@@ -235,15 +323,31 @@ public final class Pets implements ArborMod {
 
     // ---- commands ----
 
-    private void command(CommandSender s) {
-        String sub = s.args().has("sub") ? s.args().string("sub").toLowerCase(Locale.ROOT) : "help";
-        String arg = s.args().has("arg") ? s.args().string("arg").trim() : "";
+    /** One command with real subcommands (literals): tab completion lists them and each has its own arguments. */
+    private void registerCommands(ModContext context) {
+        CommandBuilder root = context.commands().command("pets");
+        root.literal("help", c -> c.executes(this::help));
+        root.literal("tame", c -> c.optionalArgument("cancel", ArgType.choice("cancel"))
+                .executes(s -> run(s, "tame", s.args().has("cancel") ? "cancel" : "")));
+        root.literal("select", c -> c.argument("name", ArgType.WORD).executes(s -> run(s, "select", s.args().string("name"))));
+        root.literal("rename", c -> c.argument("name", ArgType.WORD).executes(s -> run(s, "rename", s.args().string("name"))));
+        root.literal("release-all", c -> c.optionalArgument("who", ArgType.choice("all"))
+                .executes(s -> run(s, "release-all", s.args().has("who") ? "all" : "")));
+        for (String sub : List.of("list", "info", "follow", "stay", "wander", "call", "locate", "lock", "unlock", "setfree")) {
+            root.literal(sub, c -> c.executes(s -> run(s, sub, "")));
+        }
+        root.executes(this::help);
+    }
+
+    private void help(CommandSender s) {
+        for (String line : HELP_LINES) {
+            say(s, line);
+        }
+    }
+
+    private void run(CommandSender s, String sub, String arg) {
         Optional<Player> who = s.player();
-        if (sub.equals("help")) {
-            for (String line : HELP_LINES) {
-                say(s, line);
-            }
-        } else if (sub.equals("release-all")) {
+        if (sub.equals("release-all")) {
             releaseAll(s, arg);
         } else if (who.isEmpty()) {
             say(s, "Only players have pets (the console can use /pets release-all all).");
@@ -264,9 +368,7 @@ public final class Pets implements ArborMod {
             }
             case "list" -> list(s, p);
             case "select" -> select(s, p, arg);
-            case "info", "rename", "follow", "stay", "wander", "call", "locate", "lock", "unlock", "setfree" ->
-                    selectedCommand(s, p, sub, arg);
-            default -> say(s, "Unknown /pets subcommand: '" + sub + "'. " + HELP);
+            default -> selectedCommand(s, p, sub, arg);
         }
     }
 
@@ -338,7 +440,7 @@ public final class Pets implements ArborMod {
             case "lock", "unlock" -> {
                 boolean lock = sub.equals("lock");
                 pet.locked = lock;
-                book.changed();
+                book.changed(pet);
                 say(s, pet.name + " is now " + (lock ? "locked: only you can interact with it." : "unlocked."));
                 log.info(p.name() + (lock ? " locked " : " unlocked ") + pet.name);
             }
@@ -357,25 +459,25 @@ public final class Pets implements ArborMod {
         switch (sub) {
             case "follow" -> {
                 Access.setMode(pet, PetMode.FOLLOW, null);
-                entity.setAiEnabled(true);
-                book.changed();
+                applyMode(entity, pet);
+                book.changed(pet);
                 say(s, pet.name + " will follow you.");
                 log.info(pet.name + " mode follow");
             }
             case "wander" -> {
                 Access.setMode(pet, PetMode.WANDER, null);
-                entity.setAiEnabled(true);
-                book.changed();
+                applyMode(entity, pet);
+                book.changed(pet);
                 say(s, pet.name + " will wander freely.");
                 log.info(pet.name + " mode wander");
             }
             case "stay" -> {
                 Location at = entity.location();
                 Access.setMode(pet, PetMode.STAY, new Vec3(at.x(), at.y(), at.z()));
-                entity.setAiEnabled(false);
-                book.changed();
+                applyMode(entity, pet);
+                book.changed(pet);
                 say(s, pet.name + " will stay here.");
-                log.info(pet.name + " mode stay: ai enabled " + entity.aiEnabled());
+                log.info(pet.name + " mode stay: ai enabled " + entity.aiEnabled() + ", sitting " + entity.sitting());
             }
             case "call" -> {
                 boolean ok = entity.teleport(p.location());
@@ -383,7 +485,7 @@ public final class Pets implements ArborMod {
                 log.info(pet.name + " called: teleported " + ok);
             }
             case "setfree" -> {
-                clearFlags(entity);
+                clearFlags(entity, pet);
                 book.remove(UUID.fromString(pet.id));
                 say(s, pet.name + " is free: a normal mob again, no longer yours or protected.");
                 log.info(p.name() + " set " + pet.name + " free");
@@ -422,7 +524,7 @@ public final class Pets implements ArborMod {
                 String old = pet.name;
                 live.get().setCustomName(v.name);
                 pet.name = v.name;
-                book.changed();
+                book.changed(pet);
                 say(s, old + " is now called " + v.name + ".");
                 log.info(p.name() + " renamed " + old + " to " + v.name + ": custom name " + live.get().customName().orElse("(none)"));
             }
@@ -453,7 +555,7 @@ public final class Pets implements ArborMod {
             }
             Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
             if (live.isPresent()) {
-                clearFlags(live.get());
+                clearFlags(live.get(), pet);
                 book.remove(UUID.fromString(pet.id));
                 released++;
             } else {
@@ -465,7 +567,12 @@ public final class Pets implements ArborMod {
         log.info("release-all by " + s.name() + (everyone ? " (all)" : "") + ": released " + released + ", unreachable " + unreachable);
     }
 
-    private static void clearFlags(EntityHandle e) {
+    private static void clearFlags(EntityHandle e, PetRecord pet) {
+        if (e.tameable() && e.ownerId().map(o -> o.toString().equals(pet.owner)).orElse(false)) {
+            e.setSitting(false);
+            e.setOwner(null);   // a wolf or cat the pet's owner tamed through the mod goes back to wild
+        }
+        e.stopMoving();
         e.clearCustomName();
         e.setCustomNameVisible(false);
         e.setPersistent(false);
