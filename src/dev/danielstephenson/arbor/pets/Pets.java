@@ -285,7 +285,8 @@ public final class Pets implements ArborMod {
     }
 
     private String petNames(Player p) {
-        return String.join(", ", book.ownedBy(p.uuid()).stream().map(r -> r.name).toList());
+        List<String> names = book.ownedBy(p.uuid()).stream().map(r -> r.name).toList();
+        return names.isEmpty() ? "none yet (/pets tame starts taming)" : String.join(", ", names);
     }
 
     private void select(CommandSender s, Player p, String arg) {
