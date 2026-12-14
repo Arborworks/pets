@@ -35,12 +35,14 @@ echo "op ArborDev" >&3
 echo "gamemode creative ArborDev" >&3
 sleep 2
 # the wolf (stay, vanilla sit flag) and the pig (follow) next to the player; Arbor's entity load event re-attaches each record
-echo "execute as ArborDev at @s run summon minecraft:wolf ~3 ~ ~ {UUID:[I;1595408384,16384,-2147483648,1],Tags:[\"petwolf\"]}" >&3
-echo "execute as ArborDev at @s run summon minecraft:pig ~-3 ~ ~ {UUID:[I;1595408384,16384,-2147483648,2],Tags:[\"petpig\"]}" >&3
+echo "execute as ArborDev at @s run summon minecraft:wolf ~3 ~ ~ {UUID:[I;1578762240,16384,-2147483648,1],Tags:[\"petwolf\"]}" >&3
+echo "execute as ArborDev at @s run summon minecraft:pig ~-3 ~ ~ {UUID:[I;1578762240,16384,-2147483648,2],Tags:[\"petpig\"]}" >&3
 wait_for 'pet Rex (.*) loaded: re-attached, mode stay, sitting true' 30
 wait_for 'pet Biscuit (.*) loaded: re-attached, mode follow' 30
 sleep 3
-echo "execute as ArborDev at @s run tp @s ~ ~ ~ facing entity @e[tag=petwolf,limit=1] eyes" >&3
+# step back and look along +x (yaw -90), a little down, so the sitting wolf (summoned at ~3) is in the middle of the frame;
+# "facing entity ... eyes" pointed the camera at the sky here
+echo "execute as ArborDev at @s run tp @s ~-1 ~ ~ -90 20" >&3
 sleep 1
 echo "execute as ArborDev run pets list" >&3
 wait_for 'Your pets (2/10)' 20

@@ -155,7 +155,7 @@ wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
 
 # a wolf with a fixed uuid, left wild in the world; its pet record is seeded below, before the restart
-echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {UUID:[I;1595408384,16384,-2147483648,7],Tags:[\"petwolf\"]}" >&3
+echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {UUID:[I;1578762240,16384,-2147483648,7],Tags:[\"petwolf\"]}" >&3
 sleep 2
 bots_leave
 stop_server
