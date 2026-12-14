@@ -40,6 +40,13 @@ import java.util.UUID;
  * the mod the world still loads; {@code /pets release-all} clears those flags first.
  */
 public final class Pets implements ArborMod {
+    private static final List<String> HELP_LINES = List.of(
+            "Pets: /pets tame, then right-click a mob (/pets tame cancel stops).",
+            "/pets list - your pets; /pets select <name> - pick one (or right-click it)",
+            "/pets follow | stay | wander - what the selected pet does; /pets call - bring it to you",
+            "/pets info | locate | rename <name> - about the selected pet",
+            "/pets lock | unlock - let others interact or not; /pets setfree - give it up for good",
+            "/pets release-all [all] - free all your pets (all: administrators, everyone's)");
     private static final String HELP = "/pets tame [cancel] | select <name> | list | info | rename <name> | follow | stay | wander"
             + " | call | locate | lock | unlock | setfree | release-all [all]";
 
@@ -158,7 +165,7 @@ public final class Pets implements ArborMod {
                 book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
                 book.put(pet);
                 book.select(who.uuid(), target.uuid());
-                tell(who, "You tamed the " + kind + ". It is called " + name + ".");
+                tell(who, "You tamed the " + kind + ". It is called " + name + " and is selected: /pets follow, stay or wander tells it what to do (/pets help lists more).");
                 log.info(who.name() + " tamed " + target.typeId() + " as " + name + " (" + pet.id + "), persistent "
                         + target.persistent());
             }
@@ -233,7 +240,9 @@ public final class Pets implements ArborMod {
         String arg = s.args().has("arg") ? s.args().string("arg").trim() : "";
         Optional<Player> who = s.player();
         if (sub.equals("help")) {
-            say(s, "Pets: " + HELP);
+            for (String line : HELP_LINES) {
+                say(s, line);
+            }
         } else if (sub.equals("release-all")) {
             releaseAll(s, arg);
         } else if (who.isEmpty()) {
@@ -275,6 +284,10 @@ public final class Pets implements ArborMod {
         }
     }
 
+    private String petNames(Player p) {
+        return String.join(", ", book.ownedBy(p.uuid()).stream().map(r -> r.name).toList());
+    }
+
     private void select(CommandSender s, Player p, String arg) {
         if (arg.isEmpty()) {
             say(s, "Usage: /pets select <name>, or right-click one of your pets.");
@@ -282,7 +295,7 @@ public final class Pets implements ArborMod {
         }
         Optional<PetRecord> pet = book.named(p.uuid(), firstWord(arg));
         if (pet.isEmpty()) {
-            say(s, "You have no pet called '" + firstWord(arg) + "'.");
+            say(s, "You have no pet called '" + firstWord(arg) + "'. Your pets: " + petNames(p) + ".");
             return;
         }
         book.select(p.uuid(), UUID.fromString(pet.get().id));
@@ -307,7 +320,8 @@ public final class Pets implements ArborMod {
     private void selectedCommand(CommandSender s, Player p, String sub, String arg) {
         Optional<PetRecord> sel = book.selectedOf(p.uuid());
         if (sel.isEmpty()) {
-            say(s, "Select a pet first: /pets select <name> or right-click one.");
+            say(s, "Select a pet first: /pets select <name> or right-click one."
+                    + (book.ownedBy(p.uuid()).isEmpty() ? " You have no pets yet: /pets tame starts taming." : " Your pets: " + petNames(p) + "."));
             return;
         }
         PetRecord pet = sel.get();
@@ -370,7 +384,7 @@ public final class Pets implements ArborMod {
             case "setfree" -> {
                 clearFlags(entity);
                 book.remove(UUID.fromString(pet.id));
-                say(s, pet.name + " is free.");
+                say(s, pet.name + " is free: a normal mob again, no longer yours or protected.");
                 log.info(p.name() + " set " + pet.name + " free");
             }
             default -> say(s, "Unknown /pets subcommand: '" + sub + "'.");
