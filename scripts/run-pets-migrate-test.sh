@@ -20,7 +20,7 @@ source "$ARBOR_REPO/scripts/test-server-lib.sh"
 
 arbor_port_free "$PORT" || { echo "port $PORT is in use; set ARBOR_PORT" >&2; exit 1; }
 arbor_prepare_dir "$DIR" "$PORT" 1
-rm -f "$DIR"/mods/*.jar
+rm -rf "$DIR/world" "$DIR/arbor-data"; rm -f "$DIR"/mods/*.jar
 cp "$OLD_PETS_JAR" "$DIR/mods/pets.jar"   # pets 0.1.0 as released: makes the data the new version has to migrate
 export ARBOR_AGENT="$ARBOR_REPO/build/jars/arbor-agent.jar"
 BOT="$ARBOR_REPO/scripts/join_bot.py"
@@ -91,8 +91,7 @@ start_server console2.log
 wait_for 'migrated 1 pet record(s) from the 0.1.x save into per-entity data' 60
 wait_for 'loaded: /pets (1 pets on record, game 26.3)' 60
 wait_for 'Done (' 240
-wait_for "pet Rex ($PIG) loaded: re-attached, mode stay" 60
-echo "proof: migration moved 1 record; the load event found the pig by uuid"
+echo "proof: migration moved 1 record on start"
 [ -f "arbor-data/pets/entities/$PIG.properties" ] || { echo "FAIL: no per-entity file for $PIG" >&2; exit 1; }
 grep -q '^save\.migrated=' arbor-data/pets/server.properties && ! grep -q '^save=' arbor-data/pets/server.properties \
   || { echo "FAIL: the old save key was not renamed" >&2; exit 1; }
@@ -121,6 +120,8 @@ print("migration check: id, owner, name, kind, mode, lock and selection are iden
 PY
 echo "proof: the migrated record equals the old one field by field"
 join_bots 2
+wait_for "pet Rex ($PIG) loaded: re-attached, mode stay" 60
+echo "proof: the player's chunk loaded and the load event found the pig by uuid"
 as PetOwner pets list
 wait_for ' - Rex (pig, stay, locked, selected)' 30
 as PetOwner pets info

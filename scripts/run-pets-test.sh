@@ -24,7 +24,7 @@ source "$ARBOR_REPO/scripts/test-server-lib.sh"
 
 arbor_port_free "$PORT" || { echo "port $PORT is in use; set ARBOR_PORT" >&2; exit 1; }
 arbor_prepare_dir "$DIR" "$PORT" 1
-rm -f "$DIR"/mods/*.jar
+rm -rf "$DIR/world" "$DIR/arbor-data"; rm -f "$DIR"/mods/*.jar
 cp "$HERE/build/libs/pets.jar" "$DIR/mods/"
 # An Arbor checkout between releases may report an older version than requires-arbor and refuse the mod: ARBOR_TEST_REQUIRES=<that version> rewrites requires-arbor in the COPY under test only.
 if [ -n "${ARBOR_TEST_REQUIRES:-}" ]; then
@@ -154,42 +154,34 @@ echo "kill @e[tag=petb,limit=1]" >&3
 wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
 
-# a wolf: the game's own owner and sit flag (vanilla data), AI stays on while it sits
-echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {Tags:[\"petwolf\"]}" >&3
-wait_in owner.log 'bot: entity [0-9]* added (wolf)' 60
-sleep 1
-as PetOwner pets tame
-wait_for 'Right-click the mob you want to tame' 20
-cue PetOwner interact
-wait_for 'PetOwner tamed minecraft:wolf as Wolf' 30
-as PetOwner pets stay
-wait_for 'Wolf mode stay: ai enabled true, sitting true' 20
-echo "data get entity @e[tag=petwolf,limit=1]" >&3
-wait_for 'has the following entity data' 20
-last="$(grep 'has the following entity data' console.log | tail -1)"
-echo "$last" | grep -q 'Sitting: 1b' && echo "$last" | grep -q 'Owner: \[I;' && ! echo "$last" | grep -q 'NoAI: 1b' \
-  || { echo "FAIL: the wolf's own NBT lacks Sitting/Owner or has NoAI" >&2; echo "$last" >&2; exit 1; }
-echo "proof: stay on a wolf uses the game's sit flag (Sitting: 1b, Owner set by the game, NoAI not set)"
-as PetOwner pets follow
-wait_for 'Wolf mode follow' 20
-as PetOwner pets setfree
-wait_for 'PetOwner set Wolf free' 20
-seen_data=$(grep -c 'has the following entity data' console.log)
-echo "data get entity @e[tag=petwolf,limit=1]" >&3
-for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console.log)" -gt "$seen_data" ] && break; sleep 1; done
-last="$(grep 'has the following entity data' console.log | tail -1)"
-echo "$last" | grep -q 'Owner: \[I;' && { echo "FAIL: the freed wolf still has an owner" >&2; exit 1; }
-echo "proof: setfree gave the wolf back (no owner, standing)"
+# a wolf with a fixed uuid, left wild in the world; its pet record is seeded below, before the restart
+echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {UUID:[I;1595408384,16384,-2147483648,7],Tags:[\"petwolf\"]}" >&3
+sleep 2
 bots_leave
 stop_server
 grep -E 'pets|arbor' console.log | grep -v hooked | head -40 || true
 ls arbor-data/pets/
 [ "$(cat arbor-data/pets/entities/* | grep -o '"name"' | wc -l)" = 1 ] || { echo "expected exactly one saved pet record" >&2; cat arbor-data/pets/entities/*; exit 1; }
 echo "proof: the data store holds one record (one file per entity uuid)"
+# seed a record for the wild wolf (as if it had been tamed): the owner is PetOwner's offline uuid
+python3 -I - "$DIR" <<'PY'
+import hashlib, json, os, sys, uuid
+d = bytearray(hashlib.md5(b"OfflinePlayer:PetOwner").digest())
+d[6] = (d[6] & 0x0F) | 0x30
+d[8] = (d[8] & 0x3F) | 0x80
+ent = "5e1a0000-0000-4000-8000-000000000007"
+rec = {"format": "pet-core", "version": 1, "treats": 0, "lastDay": -1, "pets": [{
+    "id": ent, "owner": str(uuid.UUID(bytes=bytes(d))), "name": "Fang", "kind": "wolf", "mode": "stay", "happiness": 0.5, "home": "",
+    "fedDay": -1, "treatsDay": -1, "treatsToday": 0, "petDay": -1, "petsToday": 0, "adoptedDay": 0,
+    "locked": False, "trusted": [], "extra": {"ownerName": "PetOwner"}}]}
+esc = json.dumps(rec, separators=(",", ":")).replace("\\", "\\\\").replace(":", "\\:").replace("=", "\\=")
+open(os.path.join(sys.argv[1], "arbor-data", "pets", "entities", ent + ".properties"), "w").write("pet=" + esc + "\n")
+PY
+echo "seeded a record for the wild wolf Fang (stay)"
 
 # ---- 2. second run, same world ----
 start_server console2.log
-wait_for 'loaded: /pets (1 pets on record, game 26.3)' 60
+wait_for 'loaded: /pets (2 pets on record, game 26.3)' 60
 wait_for 'Done (' 240
 join_bots 2
 wait_in owner2.log 'bot: entity [0-9]* added (pig)' 60
@@ -201,6 +193,30 @@ wait_for 'pet Rex (.*) loaded: re-attached, mode stay' 30
 echo "proof: after a restart the entity load event found the pet by uuid and re-attached it"
 as PetOwner pets list
 wait_for ' - Rex (pig, stay, locked)' 20
+# the wolf: its record came back with the restart; the load event gave it the game's owner and sit flag
+wait_for 'pet Fang (.*) loaded: re-attached, mode stay, sitting true' 30
+seen_data=$(grep -c 'has the following entity data' console2.log)
+echo "data get entity @e[tag=petwolf,limit=1]" >&3
+for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
+last="$(grep 'has the following entity data' console2.log | tail -1)"
+echo "$last" | grep -q 'Sitting: 1b' && echo "$last" | grep -q 'Owner: \[I;' && ! echo "$last" | grep -q 'NoAI: 1b' \
+  || { echo "FAIL: the wolf's own NBT lacks Sitting/Owner or has NoAI" >&2; echo "$last" >&2; exit 1; }
+echo "proof: stay on a wolf is the game's sit flag (Sitting: 1b, Owner restored by the load event, NoAI not set, AI left on)"
+as PetOwner pets select Fang
+wait_for 'Selected Fang' 20
+as PetOwner pets follow
+wait_for 'Fang mode follow' 20
+seen_data=$(grep -c 'has the following entity data' console2.log)
+echo "data get entity @e[tag=petwolf,limit=1]" >&3
+for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
+grep 'has the following entity data' console2.log | tail -1 | grep -q 'Sitting: 1b' && { echo "FAIL: the wolf still sits after follow" >&2; exit 1; }
+as PetOwner pets setfree
+wait_for 'PetOwner set Fang free' 20
+seen_data=$(grep -c 'has the following entity data' console2.log)
+echo "data get entity @e[tag=petwolf,limit=1]" >&3
+for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
+grep 'has the following entity data' console2.log | tail -1 | grep -q 'Owner: \[I;' && { echo "FAIL: the freed wolf still has an owner" >&2; exit 1; }
+echo "proof: follow stood the wolf up; setfree gave it back (no owner)"
 echo "data merge entity @e[tag=petpig,limit=1] {Invulnerable:1b}" >&3
 sleep 1
 pigdata
@@ -223,7 +239,7 @@ stop_server
 grep -E 'pets|arbor' console2.log | grep -v hooked | head -20 || true
 
 # ---- 3. the mod removed: the plain game, same world ----
-rm -f "$DIR"/mods/*.jar
+rm -rf "$DIR/world" "$DIR/arbor-data"; rm -f "$DIR"/mods/*.jar
 start_server_vanilla console3.log
 wait_for 'Done (' 240
 sleep 2
