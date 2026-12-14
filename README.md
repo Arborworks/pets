@@ -24,6 +24,38 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 | `/pets setfree` | Give the selected pet back to vanilla and forget it. |
 | `/pets release-all [all]` | Clear name, persistence, NoAI and Invulnerable on all your pets (with `all`, level 3 or the console: everyone's). Run it before removing the mod. |
 
+### In the game
+
+`/pets tame` arms taming, and says so; the next right-click on a mob tames it:
+
+![/pets tame answered with "Right-click the mob you want to tame (/pets tame cancel to stop)." with a cow in front of the player](docs/media/pets-tame-armed.png)
+
+Right-clicking the cow tames it; it gets its mob type as the first name, shown above it:
+
+![After the right-click: "You tamed the cow. It is called Cow." and the name tag Cow above the cow](docs/media/pets-tamed.png)
+
+`/pets rename <name>` gives it a name, which the cow then wears:
+
+![/pets rename Bessie answered with "Cow is now called Bessie." and the name tag Bessie above the cow](docs/media/pets-renamed.png)
+
+With a second pet (a pig, named Truffle), `/pets list` shows both, with their mode and which one is selected:
+
+![/pets list: "Your pets (2/10):", "- Bessie (cow, wander)" and "- Truffle (pig, wander, selected)", with the pig Truffle in front of the player](docs/media/pets-list.png)
+
+`/pets info` describes the selected pet:
+
+![/pets info: "Truffle: pig, owner ArborDev, wander, unlocked, loaded"](docs/media/pets-info.png)
+
+`/pets lock` makes the pet refuse other players:
+
+![/pets lock answered with "Truffle is now locked: only you can interact with it."](docs/media/pets-lock.png)
+
+`/pets locate` says where the pet is:
+
+![/pets locate: "Truffle is at 0, -60, 3 in minecraft:overworld."](docs/media/pets-locate.png)
+
+The screenshots are from the real 26.3 client on a fresh flat world, with the test player in survival on peaceful difficulty; the cow and the pig were summoned without AI so that they stand still.
+
 Tamed pets are persistent (they do not despawn) and wear their name. Pets take no damage from players other
 than their owner (melee or the shooter of a projectile); a pet's death deletes its record.
 
