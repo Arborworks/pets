@@ -48,8 +48,30 @@ cue() { echo "tellraw $1 \"arbor-cue $2\"" >&3; }
 wait_in() { for _ in $(seq 1 "$3"); do grep -q -- "$2" "$1" && return 0; sleep 1; done; echo "timed out waiting in $1 for: $2" >&2; exit 1; }
 # the live test pig's entity data, as one console line
 pigdata() { echo "data get entity @e[tag=petpig,limit=1]" >&3; }
+# ask for the pet pig's data and wait until a NEW data line arrives in the given console log
+# (an older line, such as the wolf's, must not satisfy the wait)
+pigdata_fresh() { # console-log
+  local before; before=$(grep -c 'has the following entity data' "$1" || true)
+  pigdata
+  for _ in $(seq 1 $(( 20 * ${ARBOR_WAIT_SCALE:-3} ))); do
+    [ "$(grep -c 'has the following entity data' "$1" || true)" -gt "$before" ] && return 0; sleep 1
+  done
+  echo "timed out waiting for the pet pig's data" >&2; exit 1
+}
 cd "$DIR"
 trap arbor_cleanup EXIT
+
+# the bot's interact cue clicks the LAST pig it saw added. With more than one pig around (a second tamed
+# pig, or after a restart, when the add order is arbitrary) that may not be Rex. Moving Rex out of the
+# thief's view and back makes the thief see Rex added again, last, so the next click lands on Rex.
+# 100 blocks is past what view-distance 4 sends (64); the owner goes first so Rex's new chunk stays loaded
+# (a pet moved into an unloaded chunk is unloaded with it, and the way back finds no entity).
+rex_last_for_thief() {
+  echo "execute at @e[tag=petpig,limit=1] run tp PetOwner ~100 ~ ~" >&3; sleep 3
+  echo "execute as @e[tag=petpig,limit=1] at @s run tp @s ~100 ~ ~" >&3; sleep 3
+  echo "execute as @e[tag=petpig,limit=1] at @s run tp @s ~-100 ~ ~" >&3; sleep 1
+  echo "execute at @e[tag=petpig,limit=1] run tp PetOwner ~2 ~ ~" >&3; sleep 2
+}
 
 join_bots() { # log suffix
   python3 -I "$BOT" "$PORT" PetOwner 150 --events > "owner$1.log" 2>&1 &
@@ -124,13 +146,13 @@ as PetOwner pets stay
 wait_for 'Rex mode stay: ai enabled false' 20
 
 # an unlocked pet lets the other player click; a locked one refuses
-echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 2; cue PetThief interact
+echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 2; rex_last_for_thief; cue PetThief interact
 sleep 2
 if grep -q 'refused PetThief' console.log; then echo "an unlocked pet refused the other player" >&2; exit 1; fi
 as PetOwner pets lock
 wait_for 'PetOwner locked Rex' 20
 for try in 1 2 3; do
-    echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 3; cue PetThief interact; sleep 3
+    echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 3; rex_last_for_thief; cue PetThief interact; sleep 3
     grep -q 'refused PetThief interacting' console.log && break
 done
 wait_for 'refused PetThief interacting with pet Rex (locked, owner PetOwner)' 30
@@ -186,7 +208,7 @@ wait_for 'Done (' 240
 join_bots 2
 wait_in owner2.log 'bot: entity [0-9]* added (pig)' 60
 wait_in thief2.log 'bot: entity [0-9]* added (pig)' 60
-echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 2; cue PetThief interact
+echo "tp PetThief @e[tag=petpig,limit=1]" >&3; sleep 2; rex_last_for_thief; cue PetThief interact
 wait_for 'refused PetThief interacting with pet Rex (locked, owner PetOwner)' 30
 echo "proof: after a restart the lock and the record survived"
 wait_for 'pet Rex (.*) loaded: re-attached, mode stay' 30
@@ -195,7 +217,7 @@ as PetOwner pets list
 wait_for ' - Rex (pig, stay, locked)' 20
 # the wolf: its record came back with the restart; the load event gave it the game's owner and sit flag
 wait_for 'pet Fang (.*) loaded: re-attached, mode stay, sitting true' 30
-seen_data=$(grep -c 'has the following entity data' console2.log)
+seen_data=$(grep -c 'has the following entity data' console2.log || true)
 echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 last="$(grep 'has the following entity data' console2.log | tail -1)"
@@ -206,26 +228,24 @@ as PetOwner pets select Fang
 wait_for 'Selected Fang' 20
 as PetOwner pets follow
 wait_for 'Fang mode follow' 20
-seen_data=$(grep -c 'has the following entity data' console2.log)
+seen_data=$(grep -c 'has the following entity data' console2.log || true)
 echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Sitting: 1b' && { echo "FAIL: the wolf still sits after follow" >&2; exit 1; }
 as PetOwner pets setfree
 wait_for 'PetOwner set Fang free' 20
-seen_data=$(grep -c 'has the following entity data' console2.log)
+seen_data=$(grep -c 'has the following entity data' console2.log || true)
 echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Owner: \[I;' && { echo "FAIL: the freed wolf still has an owner" >&2; exit 1; }
 echo "proof: follow stood the wolf up; setfree gave it back (no owner)"
 echo "data merge entity @e[tag=petpig,limit=1] {Invulnerable:1b}" >&3
 sleep 1
-pigdata
-wait_for 'has the following entity data' 20
-expect 'Invulnerable: 1b' console2.log "Invulnerable set before release"
+pigdata_fresh console2.log
+grep 'has the following entity data' console2.log | tail -1 | grep -q 'Invulnerable: 1b' || { echo "missing: Invulnerable set before release" >&2; exit 1; }
 as PetOwner pets release-all
 wait_for 'release-all by PetOwner: released 1, unreachable 0' 20
-pigdata
-for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -ge 2 ] && break; sleep 1; done
+pigdata_fresh console2.log
 after="$(grep 'has the following entity data' console2.log | tail -1)"
 echo "$after" | grep -q 'NoAI: 1b' && { echo "NoAI still set after release-all" >&2; exit 1; }
 echo "$after" | grep -q 'PersistenceRequired: 1b' && { echo "still persistent after release-all" >&2; exit 1; }
@@ -244,7 +264,8 @@ start_server_vanilla console3.log
 wait_for 'Done (' 240
 sleep 2
 stop_server
-if grep -E '^\[[0-9:]+\] \[[^]]*/ERROR\]' console3.log; then
+# "No key layers in MapLike[{}]" is the plain 26.3 game itself on a fresh world (seen with and without mods)
+if grep -E '^\[[0-9:]+\] \[[^]]*/ERROR\]' console3.log | grep -vF 'No key layers in MapLike[{}]'; then
   echo "the plain game logged an ERROR" >&2; exit 1
 fi
 if grep -E '^\[[0-9:]+\] \[[^]]*/WARN\]' console3.log | grep -iE 'pets|arbor|pig'; then
