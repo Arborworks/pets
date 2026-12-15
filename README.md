@@ -81,8 +81,11 @@ Upgrading from 0.1.0: the old single `save` record is moved into per-entity data
 
 ## Removing the mod
 
-Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose the name, persistence and
-NoAI the mod gave them. A pet in an unloaded chunk cannot be reached; its record is kept, run it again near it.
+Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose the name, persistence,
+NoAI and Invulnerable the mod gave them. Pets in unloaded chunks cannot be reached at once: they are marked pending
+(in their record, written before the reply), the command says how many, and each is released when its chunk next loads,
+**while the mod is still installed**. The log at start says how many are still pending. Keep the mod until that count
+is 0 (`/pets release-all` reports the pending number again), or the pets stay as the mod left them.
 Even without that, the world loads in the plain game (only vanilla flags were set); `check.sh` proves it.
 
 ## Not in this first version

@@ -31,6 +31,7 @@ import java.util.UUID;
  */
 final class PetBook {
     private static final String PET = "pet";
+    private static final String PENDING = "pending-release";
     private static final String LEGACY = "save";
     private static final String SELECTED = "selected.";
 
@@ -128,8 +129,24 @@ final class PetBook {
         return new ArrayList<>(state.pets);
     }
 
+    /** A pet {@code /pets release-all} could not reach (its chunk was unloaded): it is released when its entity next loads. */
+    static boolean pending(PetRecord pet) {
+        return pet.extra.containsKey(PENDING);
+    }
+
+    /** Marks the pet as pending release and writes the record at once (before any reply says so). */
+    void markPending(PetRecord pet) {
+        pet.extra.put(PENDING, "1");
+        write(pet);
+    }
+
+    int pendingCount() {
+        return (int) state.pets.stream().filter(PetBook::pending).count();
+    }
+
+    /** The owner's pets (a pet pending release is no longer theirs to command and is left out). */
     List<PetRecord> ownedBy(UUID owner) {
-        return state.pets.stream().filter(p -> p.owner.equals(owner.toString()))
+        return state.pets.stream().filter(p -> p.owner.equals(owner.toString()) && !pending(p))
                 .sorted(Comparator.comparing((PetRecord p) -> p.name.toLowerCase(Locale.ROOT))).toList();
     }
 

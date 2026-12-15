@@ -47,12 +47,12 @@ as() { echo "execute as $1 run ${*:2}" >&3; }
 cue() { echo "tellraw $1 \"arbor-cue $2\"" >&3; }
 wait_in() { for _ in $(seq 1 "$3"); do grep -q -- "$2" "$1" && return 0; sleep 1; done; echo "timed out waiting in $1 for: $2" >&2; exit 1; }
 # the live test pig's entity data, as one console line
-pigdata() { echo "data get entity @e[tag=petpig,limit=1]" >&3; }
+pigdata() { echo "data get entity @e[tag=${1:-petpig},limit=1]" >&3; }
 # ask for the pet pig's data and wait until a NEW data line arrives in the given console log
 # (an older line, such as the wolf's, must not satisfy the wait)
-pigdata_fresh() { # console-log
+pigdata_fresh() { # console-log [tag]
   local before; before=$(grep -c 'has the following entity data' "$1" || true)
-  pigdata
+  pigdata "${2:-petpig}"
   for _ in $(seq 1 $(( 20 * ${ARBOR_WAIT_SCALE:-3} ))); do
     [ "$(grep -c 'has the following entity data' "$1" || true)" -gt "$before" ] && return 0; sleep 1
   done
@@ -239,12 +239,35 @@ echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Owner: \[I;' && { echo "FAIL: the freed wolf still has an owner" >&2; exit 1; }
 echo "proof: follow stood the wolf up; setfree gave it back (no owner)"
+# release-all and a pet in an unloaded chunk: a third pig is tamed, marked invulnerable, and moved 400 blocks away
+# (past view-distance 4, so its chunk unloads with it). release-all must free Rex now and mark the third pig pending
+# (written before the reply), and the load event must free it when the owner brings the chunk back.
+echo "execute at PetOwner run summon minecraft:pig ~2 ~ ~2 {Tags:[\"petc\"]}" >&3
+for _ in $(seq 1 30); do [ "$(grep -c 'added (pig)' owner2.log)" -ge 3 ] && break; sleep 1; done
+sleep 1
+as PetOwner pets tame
+wait_for 'Right-click the mob you want to tame' 20
+cue PetOwner interact
+for _ in $(seq 1 30); do [ "$(grep -c 'PetOwner tamed minecraft:pig' console2.log)" -ge 1 ] && break; sleep 1; done
+[ "$(grep -c 'PetOwner tamed minecraft:pig' console2.log)" -ge 1 ] || { echo "third pet was not tamed" >&2; exit 1; }
+echo "data merge entity @e[tag=petc,limit=1] {Invulnerable:1b}" >&3
+sleep 1
+pigdata_fresh console2.log petc
+grep 'has the following entity data' console2.log | tail -1 | grep -q 'PersistenceRequired: 1b' || { echo "the third pet is not persistent" >&2; exit 1; }
+grep 'has the following entity data' console2.log | tail -1 | grep -q 'Invulnerable: 1b' || { echo "the third pet is not invulnerable" >&2; exit 1; }
+echo "execute as @e[tag=petc,limit=1] at @s run tp @s ~400 ~ ~" >&3
+for _ in $(seq 1 30); do grep -qE 'pet Pig[0-9]* \(.*\) unloaded at ' console2.log && break; sleep 1; done
+grep -qE 'pet Pig[0-9]* \(.*\) unloaded at ' console2.log || { echo "the third pet's chunk did not unload" >&2; exit 1; }
+echo "proof: the third pet moved 400 blocks away and its entity unloaded"
 echo "data merge entity @e[tag=petpig,limit=1] {Invulnerable:1b}" >&3
 sleep 1
 pigdata_fresh console2.log
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Invulnerable: 1b' || { echo "missing: Invulnerable set before release" >&2; exit 1; }
 as PetOwner pets release-all
-wait_for 'release-all by PetOwner: released 1, unreachable 0' 20
+wait_for 'release-all by PetOwner: released 1, unreachable 1, pending 1' 20
+wait_for '1 pending until their chunk next loads' 20
+grep -q 'pending-release' arbor-data/pets/entities/*.properties || { echo "FAIL: no pending mark was written" >&2; exit 1; }
+echo "proof: release-all freed the loaded pet and reported 1 pending; the pending mark is in the data store"
 pigdata_fresh console2.log
 after="$(grep 'has the following entity data' console2.log | tail -1)"
 echo "$after" | grep -q 'NoAI: 1b' && { echo "NoAI still set after release-all" >&2; exit 1; }
@@ -254,6 +277,16 @@ echo "$after" | grep -q 'CustomName' && { echo "name still set after release-all
 echo "proof: release-all cleared NoAI, Invulnerable, persistence and the name on the live entity"
 as PetOwner pets list
 wait_for 'You have no pets' 20
+# the owner goes where the third pet is: its chunk loads, the load event frees it
+echo "execute as PetOwner at @s run tp @s ~400 ~ ~" >&3
+wait_for 'loaded: released (pending release-all), 0 still pending' 40
+pigdata_fresh console2.log petc
+after="$(grep 'has the following entity data' console2.log | tail -1)"
+for flag in 'NoAI: 1b' 'PersistenceRequired: 1b' 'Invulnerable: 1b' 'CustomName'; do
+  echo "$after" | grep -q "$flag" && { echo "FAIL: $flag still set after the pending release" >&2; echo "$after" >&2; exit 1; }
+done
+! grep -q 'pending-release' arbor-data/pets/entities/*.properties 2>/dev/null || { echo "FAIL: a pending mark is left" >&2; exit 1; }
+echo "proof: a pet in an unloaded chunk was marked pending, then freed (NoAI, Invulnerable, persistence, name cleared) when its chunk loaded; pending count 0"
 bots_leave
 stop_server
 grep -E 'pets|arbor' console2.log | grep -v hooked | head -20 || true

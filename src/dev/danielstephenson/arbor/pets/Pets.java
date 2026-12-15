@@ -88,6 +88,9 @@ public final class Pets implements ArborMod {
         context.scheduler().runEvery(20, this::upkeep);
         registerCommands(context);
         log.info("loaded: /pets (" + book.all().size() + " pets on record, game " + context.gameVersion() + ")");
+        if (book.pendingCount() > 0) {
+            log.info(book.pendingCount() + " pets are pending release (freed when their chunk next loads)");
+        }
     }
 
     private Server server() {
@@ -216,6 +219,13 @@ public final class Pets implements ArborMod {
             return;
         }
         PetRecord pet = known.get();
+        if (PetBook.pending(pet)) {
+            clearFlags(entity, pet);
+            book.remove(entity.uuid());
+            brains.remove(entity.uuid());
+            log.info("pet " + pet.name + " (" + pet.id + ") loaded: released (pending release-all), " + book.pendingCount() + " still pending");
+            return;
+        }
         entity.setPersistent(true);
         UUID owner = PetBook.parse(pet.owner);
         if (owner != null && entity.tameable() && entity.ownerId().isEmpty()) {
@@ -267,6 +277,9 @@ public final class Pets implements ArborMod {
      */
     private void upkeep() {
         for (PetRecord pet : book.all()) {
+            if (PetBook.pending(pet)) {
+                continue;
+            }
             UUID id = UUID.fromString(pet.id);
             Optional<EntityHandle> live = server().entity(id).filter(EntityHandle::alive);
             if (live.isEmpty()) {
@@ -534,7 +547,8 @@ public final class Pets implements ArborMod {
     /**
      * Gives mobs back to vanilla: clears the name, persistence, NoAI and Invulnerable that this mod set, then
      * forgets the record. By default only the sender's pets; {@code all} (operators, level 3) is every pet.
-     * A pet in an unloaded chunk cannot be reached: its record is kept so the command can be run again.
+     * A pet in an unloaded chunk cannot be reached: it is marked pending release (written before the reply) and is
+     * released by the entity load event when its chunk next loads, while the mod is still installed.
      */
     private void releaseAll(CommandSender s, String arg) {
         boolean everyone = arg.equalsIgnoreCase("all");
@@ -553,18 +567,23 @@ public final class Pets implements ArborMod {
             if (!everyone && Access.authorize(Access.Command.RELEASE, pet, who.get().uuid().toString(), null) != Access.Result.OK) {
                 continue;
             }
+            if (PetBook.pending(pet)) {
+                unreachable++;
+                continue;
+            }
             Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
             if (live.isPresent()) {
                 clearFlags(live.get(), pet);
                 book.remove(UUID.fromString(pet.id));
                 released++;
             } else {
+                book.markPending(pet);
                 unreachable++;
             }
         }
         say(s, "Released " + released + " pets (name, persistence, NoAI and Invulnerable cleared)"
-                + (unreachable > 0 ? "; " + unreachable + " not loaded were kept: run it again near them." : "."));
-        log.info("release-all by " + s.name() + (everyone ? " (all)" : "") + ": released " + released + ", unreachable " + unreachable);
+                + (unreachable > 0 ? "; " + unreachable + " pending until their chunk next loads (keep the mod installed until then)." : "."));
+        log.info("release-all by " + s.name() + (everyone ? " (all)" : "") + ": released " + released + ", unreachable " + unreachable + ", pending " + unreachable);
     }
 
     private static void clearFlags(EntityHandle e, PetRecord pet) {

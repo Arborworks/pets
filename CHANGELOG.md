@@ -10,6 +10,8 @@
 - Pet records live in Arbor's per-entity data (`arbor-data/pets/entities/<uuid>.properties`), found by uuid when the entity loads;
   the 0.1.0 `save` key is migrated on first start (kept as `save.migrated`). A restart or chunk reload re-attaches each pet.
 - `/pets` has real subcommands (`CommandBuilder.literal`): tab completion lists them, `rename` and `select` take a name argument.
+- `/pets release-all` no longer leaves pets in unloaded chunks behind: they are marked pending (durably, before the reply), the reply counts released and pending,
+  and the entity load event releases each pending pet when its chunk next loads (the mod must still be installed); the start log reports the pending count.
 - Checks: per-entity NBT free of mod keys, follow by walking, a wolf's own `Sitting`/`Owner`, restart re-attach, and `scripts/run-pets-migrate-test.sh`.
 
 ## 0.1.0 (2026-12-11)
