@@ -114,8 +114,9 @@ public final class PetBookTest {
         w.server.values.put("save", json);
         w.open();
         PetBook b2 = w.open();   // second start: save.migrated exists, save does not
-        b2.get(id0).get().locked = true;
-        b2.changed(b2.get(id0).get());
+        PetRecord locked = b2.copyOf(b2.get(id0).get());
+        locked.locked = true;
+        b2.commit(locked);
         w.server.values.put("save", json);   // as if the rename of the old key had been lost in a crash
         check(w.open().get(id0).get().locked, "a second move never overwrites a newer record");
 
@@ -134,6 +135,44 @@ public final class PetBookTest {
         book.put(rec);
         book.markPending(rec);
         check(PetBook.pending(w.open().get(c).get()), "a pending release survives a restart");
+
+        // one entity file that cannot be read (locked, damaged by another program) does not stop the others from loading
+        // and is not touched
+        World w2 = new World();
+        PetBook b3 = w2.open();
+        UUID good = UUID.randomUUID();
+        UUID lockedId = UUID.randomUUID();
+        b3.put(pet(good, owner, "Good"));
+        b3.put(pet(lockedId, owner, "Locked"));
+        w2.entities.of(lockedId).unreadable = true;
+        PetBook again = null;
+        try {
+            again = w2.open();
+        } catch (RuntimeException e) {
+            // reported by the check below
+        }
+        check(again != null && again.get(good).isPresent() && again.get(lockedId).isEmpty(), "an unreadable entity file skips that pet only");
+        check(w2.entities.of(lockedId).values.containsKey("pet"), "the unreadable file was not changed");
+
+        // a dead pet's record is kept as a tombstone, a failed first write changes nothing, and two saves later it is dropped
+        World w3 = new World();
+        PetBook b4 = w3.open();
+        UUID dead = UUID.randomUUID();
+        PetRecord dr = pet(dead, owner, "Dusty");
+        b4.put(dr);
+        w3.server.failWriteIn = 1;
+        try {
+            b4.gone(dr, "died");
+            check(false, "a failed tombstone write throws");
+        } catch (RuntimeException e) {
+            check(b4.get(dead).isPresent() && w3.entities.of(dead).values.containsKey("pet"), "a failed tombstone write changed nothing");
+        }
+        b4.gone(dr, "died");
+        check(b4.get(dead).isEmpty() && b4.tombstone(dead, "died").isPresent(), "a dead pet leaves a tombstone with its record");
+        b4.worldSaved(false);
+        check(b4.tombstone(dead, "died").isPresent(), "one save later the tombstone is still there");
+        b4.worldSaved(false);
+        check(b4.tombstone(dead, "died").isEmpty(), "two saves later it is dropped");
 
         if (failures > 0) {
             System.out.println(failures + " failure(s)");
