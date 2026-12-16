@@ -51,6 +51,9 @@ public final class Pets implements ArborMod {
             "/pets release-all [all] - free all your pets (all: administrators, everyone's)");
 
 
+    /** Record key: the mob already had this player as its game owner when the mod took it in. */
+    private static final String GAME_OWNER = "gameOwner";
+
     private ModLogger log;
     private ModContext ctx;
     private PetBook book;
@@ -117,7 +120,7 @@ public final class Pets implements ArborMod {
             PetRecord pet = known.get();
             if (Access.authorize(Access.Command.VIEW, pet, who.uuid().toString(), null) != Access.Result.OK) {
                 e.cancel();
-                if (e.handSide() == Hand.MAIN_HAND) {
+                if (e.handType() == Hand.MAIN_HAND) {
                     tell(who, pet.name + " is locked by " + ownerName(pet) + ".");
                 }
                 log.info("refused " + who.name() + " interacting with pet " + pet.name + " (locked, owner " + ownerName(pet) + ")");
@@ -126,7 +129,7 @@ public final class Pets implements ArborMod {
             if (!Access.isOwner(pet, who.uuid().toString())) {
                 return;
             }
-            if (e.handSide() == Hand.MAIN_HAND) {
+            if (e.handType() == Hand.MAIN_HAND) {
                 if (taming.remove(who.uuid())) {
                     tell(who, pet.name + " is already your pet.");
                     return;
@@ -139,7 +142,7 @@ public final class Pets implements ArborMod {
             }
             return;
         }
-        if (e.handSide() == Hand.MAIN_HAND && taming.remove(who.uuid())) {
+        if (e.handType() == Hand.MAIN_HAND && taming.remove(who.uuid())) {
             e.cancel();   // taming is the whole click: no saddle, no milking
             tame(who, e.target());
         }
@@ -155,6 +158,13 @@ public final class Pets implements ArborMod {
             case NOT_TAMEABLE -> tell(who, "You cannot tame a player.");
             case AT_LIMIT -> tell(who, "You already have " + petLimit + " pets (the limit).");
             case OK -> {
+                boolean tameable = target.tameable();
+                Optional<UUID> gameOwner = tameable ? target.ownerId() : Optional.empty();
+                if (gameOwner.isPresent() && !gameOwner.get().equals(who.uuid())) {
+                    // the game's own owner is vanilla data of another player: never taken over
+                    tell(who, "That " + kind + " already belongs to another player.");
+                    return;
+                }
                 if (!target.setPersistent(true)) {
                     tell(who, "A " + kind + " cannot be tamed.");
                     return;
@@ -173,6 +183,9 @@ public final class Pets implements ArborMod {
                 pet.kind = kind;
                 pet.mode = PetMode.WANDER;
                 pet.extra.put("ownerName", who.name());
+                if (gameOwner.isPresent()) {
+                    pet.extra.put(GAME_OWNER, "1");   // it was already this player's in the game: letting it go keeps that
+                }
                 book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
                 book.put(pet);
                 book.select(who.uuid(), target.uuid());
@@ -589,7 +602,9 @@ public final class Pets implements ArborMod {
     private static void clearFlags(EntityHandle e, PetRecord pet) {
         if (e.tameable() && e.ownerId().map(o -> o.toString().equals(pet.owner)).orElse(false)) {
             e.setSitting(false);
-            e.setOwner(null);   // a wolf or cat the pet's owner tamed through the mod goes back to wild
+            if (!pet.extra.containsKey(GAME_OWNER)) {
+                e.setOwner(null);   // a wolf or cat the pet's owner tamed through the mod goes back to wild
+            }                       // (one they had tamed in the game before stays theirs: that is the game's data)
         }
         e.stopMoving();
         e.clearCustomName();

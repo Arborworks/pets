@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-15)
+
+- Fixed: the 0.1.0 save is migrated in full (pets 65 and up were left behind, because the 64-pet limit applied while reading it).
+- Fixed: `/pets tame` no longer takes over a wolf, cat or parrot that another player owns, and releasing a pet that was tamed the
+  vanilla way leaves that taming alone.
 - Requires Arbor 0.8.0 (the pets AI pack).
 - Pets really follow: a following pet walks to its owner with its own navigation (`EntityHandle.moveTo`) instead of being teleported;
   teleport is only for another dimension, no path, or beyond the new `teleport-distance` (24). `follow-distance` now means how close it stays (default 4).

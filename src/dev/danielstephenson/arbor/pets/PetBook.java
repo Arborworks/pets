@@ -80,7 +80,10 @@ final class PetBook {
         }
         PetState old;
         try {
-            old = SaveFormat.read(json);
+            // pet-core's default read stops after 64 pets: the move must take every pet the old save holds
+            SaveFormat.Options all = new SaveFormat.Options();
+            all.maxPets = Integer.MAX_VALUE;
+            old = SaveFormat.read(json, all);
         } catch (RuntimeException e) {
             log.warn("the pet save is unreadable (" + e.getMessage() + "); kept as save.broken, starting empty");
             store.set("save.broken", json);
