@@ -5,8 +5,8 @@ A port of the Spigot plugin [Wild Pets](https://github.com/Dans-Plugins/Wild-Pet
 against other players. This is a clean-room rewrite from the plugin's documented behaviour (its commands and
 user guide); none of its code is used. Wild Pets is GPL-licensed and credit for the design is its authors'.
 
-**Needs Arbor 0.5.0 or later** (`EntityHandle`, `DamageEvent.attacker()`, `Events.onBeforeEntityInteract`);
-the jar says `requires-arbor=0.5.0`.
+**Needs Arbor 0.8.0 or later** (the pets AI pack: `Events.onEntityLoad`, `ModContext.entityData`, `EntityHandle.moveTo`,
+`setSitting`, `setOwner`); the jar says `requires-arbor=0.8.0`. Pets 0.1.0 data is migrated on first start.
 
 ## Commands
 
@@ -18,13 +18,20 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 | `/pets select <name>` | Select one of your pets. |
 | `/pets list` / `info` / `locate` | Your pets; the selected pet's details; where it is (last seen position if not loaded). |
 | `/pets rename <name>` | One word, at most 20 characters, unique among your pets. |
-| `/pets follow` / `stay` / `wander` | Follow: teleported to you when more than `follow-distance` blocks away, checked each second. Stay: AI off. Wander: AI on. |
+| `/pets follow` / `stay` / `wander` | Follow: walks to you with its own navigation when more than `follow-distance` blocks away (teleported only past `teleport-distance`, in another dimension, or with no path), checked each second. Stay: a wolf, cat or parrot sits through the game's own sit flag (AI stays on); any other mob gets NoAI. Wander: AI on, standing. |
 | `/pets call` | Teleport the selected pet to you. |
 | `/pets lock` / `unlock` | A locked pet refuses every other player's right-click. |
 | `/pets setfree` | Give the selected pet back to vanilla and forget it. |
 | `/pets release-all [all]` | Clear name, persistence, NoAI and Invulnerable on all your pets (with `all`, level 3 or the console: everyone's). Run it before removing the mod. |
 
-### In the game
+### In the game (Arbor 0.8.0 pets AI pack)
+
+A wolf in `stay` mode sits through the game's own sit flag, and a pig in `follow` mode walks to its owner (screenshots from the real client on a headless display, `scripts/client-steps-pets.sh`):
+
+![Rex the wolf sitting next to the player, with the /pets list reply in chat](docs/media/pets-ai-sitting-wolf.png)
+
+![Biscuit the pig, in follow mode, has walked up to the player who moved 15 blocks away](docs/media/pets-ai-follow.png)
+
 
 `/pets tame` arms taming, and says so; the next right-click on a mob tames it:
 
@@ -61,13 +68,24 @@ than their owner (melee or the shooter of a projectile); a pet's death deletes i
 
 ## Data and config
 
-Records are one pet-core save (`save`, written with pet-core's `SaveFormat`) in `arbor-data/pets/`: each pet's id is the entity's uuid, with owner, mode, lock and last position, never in
-the world. `config/pets.properties`: `pet-limit` (10), `follow-distance` (10).
+Each pet's record (owner, mode, lock, last position) is one pet-core save of one pet in **Arbor's per-entity data**:
+`arbor-data/pets/entities/<entity uuid>.properties`, keyed by the entity's uuid. It is never written into the mob, so
+without the mod the world holds ordinary mobs; Arbor deletes the file when the entity is removed for good, and a leftover
+one is harmless. When the entity comes into a loaded chunk (after a restart too) the mod finds its record by uuid and
+applies the mode again. Taming a wolf, cat or parrot sets the game's own owner flag, and `stay` its sit flag: those two are
+vanilla data the game saves itself, valid without the mod. The selected pet of each owner stays in `arbor-data/pets/server.properties`.
+`config/pets.properties`: `pet-limit` (10), `follow-distance` (4: how close a following pet stays), `teleport-distance` (24).
+
+Upgrading from 0.1.0: the old single `save` record is moved into per-entity data on the first start (the old key is kept as
+`save.migrated`; `scripts/run-pets-migrate-test.sh` proves it field by field on a world made by 0.1.0).
 
 ## Removing the mod
 
-Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose the name, persistence and
-NoAI the mod gave them. A pet in an unloaded chunk cannot be reached; its record is kept, run it again near it.
+Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose the name, persistence,
+NoAI and Invulnerable the mod gave them. Pets in unloaded chunks cannot be reached at once: they are marked pending
+(in their record, written before the reply), the command says how many, and each is released when its chunk next loads,
+**while the mod is still installed**. The log at start says how many are still pending. Keep the mod until that count
+is 0 (`/pets release-all` reports the pending number again), or the pets stay as the mod left them.
 Even without that, the world loads in the plain game (only vanilla flags were set); `check.sh` proves it.
 
 ## Not in this first version
