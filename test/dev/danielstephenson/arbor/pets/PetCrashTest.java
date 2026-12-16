@@ -520,11 +520,58 @@ public final class PetCrashTest {
             @Override public void act(H h) throws Exception { h.kill(h.world.mobs.values().iterator().next()); }
         });
         runMigration();
+        runNamesGivenByPlayers();
         if (failures > 0) {
             System.out.println(failures + " failure(s) in " + cases + " checks");
             System.exit(1);
         }
         System.out.println("PetCrashTest: PASS (" + cases + " checks)");
+    }
+
+    /** A name a player gives with a vanilla name tag stays: on an animal set free before a kill, and on a pet. */
+    static void runNamesGivenByPlayers() throws Exception {
+        H h = new H(new Disk(), new World());
+        h.start();
+        Mob cow = h.mob(false);
+        h.tame(ALICE, "Alice", cow);
+        World saved = h.world.copy();
+        h.command(ALICE, "Alice", "setfree", "");
+        H r = new H(h.disk.copy(), saved);          // killed before the world was saved
+        r.start();
+        r.loadWorld();
+        Mob free = r.world.mobs.get(cow.id);
+        check(free.name == null && !free.persistent, "freed before a kill: cleaned at the first load");
+        free.name = "Bessie";                        // a player's name tag, then the chunk unloads and loads
+        free.persistent = true;
+        r.unloaded.accept(free.handle());
+        r.loadWorld();
+        check("Bessie".equals(free.name) && free.persistent, "a freed animal keeps a name tag over a reload, has " + free.name);
+        r.saved.accept(new WorldSaved(false));
+        r.saved.accept(new WorldSaved(false));
+        check(r.disk.file("server").keySet().stream().noneMatch(k -> k.startsWith("gone.")), "the tombstone of a cleaned animal is dropped after two world saves");
+        H again = new H(r.disk.copy(), r.world.copy());
+        again.start();
+        again.loadWorld();
+        check("Bessie".equals(again.world.mobs.get(cow.id).name), "a freed animal keeps a name tag over a restart");
+
+        H p = new H(new Disk(), new World());
+        p.start();
+        Mob wolf = p.mob(true);
+        p.tame(ALICE, "Alice", wolf);
+        wolf.name = "Sir Barks";                     // the owner's name tag on a pet
+        p.unloaded.accept(wolf.handle());
+        p.loadWorld();
+        check("Sir Barks".equals(wolf.name), "a pet keeps a name tag over a reload, has " + wolf.name);
+        H p2 = new H(p.disk.copy(), p.world.copy());
+        p2.start();
+        p2.loadWorld();
+        Mob wolf2 = p2.world.mobs.get(wolf.id);
+        check("Sir Barks".equals(wolf2.name), "a pet keeps a name tag over a restart, has " + wolf2.name);
+        p2.command(ALICE, "Alice", "rename", "Rex");
+        p2.unloaded.accept(wolf2.handle());
+        p2.loadWorld();
+        check("Rex".equals(wolf2.name), "/pets rename replaces a name tag's name, has " + wolf2.name);
+        check(p2.memory().equals(onDisk(p2.disk)), "memory and disk agree after the renames");
     }
 
     /** A 0.1.x save of 5 pets is moved with a kill or a failing write at every step, then started again. */

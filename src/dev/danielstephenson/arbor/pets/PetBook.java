@@ -37,6 +37,8 @@ final class PetBook {
     /** {@code gone.<entity uuid>} in the server data: {@code "died <record>"} or {@code "freed <record>"} (see {@link #gone}). */
     private static final String GONE = "gone.";
     private static final int TOMBSTONE_SAVES = 2;
+    /** The name the animal shows when a player gave it another one than the record's (a vanilla name tag). */
+    private static final String SHOWN = "shown-name";
 
     private final ModContext ctx;
     private final DataStore store;
@@ -295,6 +297,33 @@ final class PetBook {
         }
     }
 
+    /** Whether the pet went in this run: its animal is then what the running world says, not an older save of it. */
+    boolean goneThisRun(UUID id) {
+        return goneAt.containsKey(id);
+    }
+
+    /**
+     * A freed animal of an earlier run was found and cleaned. Its tombstone now only has to last until the clean
+     * animal is in a world save; kept longer, every later load would strip the name a player gave the animal since.
+     */
+    void cleanedAgain(UUID id) {
+        goneAt.put(id, saves);
+    }
+
+    /** The name the pet's animal should show: the one a player gave it with a name tag, else the record's. */
+    static String shownName(PetRecord pet) {
+        return pet.extra.getOrDefault(SHOWN, pet.name);
+    }
+
+    /** Remembers the name a live pet shows, if a name tag changed it; saved with the last-seen position. */
+    static void noteShownName(PetRecord pet, Optional<String> live) {
+        if (live.isEmpty() || live.get().equals(pet.name)) {
+            pet.extra.remove(SHOWN);
+        } else {
+            pet.extra.put(SHOWN, live.get());
+        }
+    }
+
     void dropTombstone(String id) {
         UUID u = parse(id);
         if (u != null && store.get(GONE + u).isPresent()) {
@@ -310,7 +339,7 @@ final class PetBook {
     /**
      * A world save finished. Tombstones made in this run are dropped once two saves have passed since (a save does not
      * always reach the disk before the next one starts), or at once for the save at shutdown. Tombstones left by an
-     * earlier run stay until their animal is seen.
+     * earlier run stay until their animal is seen (see {@link #cleanedAgain}).
      */
     void worldSaved(boolean shutdown) {
         saves++;

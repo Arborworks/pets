@@ -286,8 +286,8 @@ public final class Pets implements ArborMod {
         if (owner != null && entity.tameable() && entity.ownerId().isEmpty()) {
             entity.setOwner(owner);   // the game lost the owner (a copied or recreated mob): the record puts it back
         }
-        if (!pet.name.equals(entity.customName().orElse(null))) {
-            entity.setCustomName(pet.name);   // the record is newer than the world save (or the other way round): the record wins
+        if (!PetBook.shownName(pet).equals(entity.customName().orElse(null))) {
+            entity.setCustomName(PetBook.shownName(pet));   // the record is newer than the world save (or the other way round): the record wins
             log.info("pet " + pet.name + " (" + pet.id + ") loaded with another name: set to the record's");
         }
         entity.setCustomNameVisible(true);
@@ -305,7 +305,11 @@ public final class Pets implements ArborMod {
     private Optional<PetRecord> comesBack(EntityHandle entity) {
         Optional<PetRecord> freed = book.tombstone(entity.uuid(), "freed");
         if (freed.isPresent()) {
+            if (book.goneThisRun(entity.uuid())) {
+                return Optional.empty();   // cleaned in this run already: what it carries now came later and stays
+            }
             clearFlags(entity, freed.get());
+            book.cleanedAgain(entity.uuid());
             log.info("animal " + entity.uuid() + " was set free before its chunk was saved: cleared again");
             return Optional.empty();
         }
@@ -326,6 +330,7 @@ public final class Pets implements ArborMod {
     private void unloaded(EntityHandle entity) {
         book.get(entity.uuid()).ifPresent(pet -> {
             Location at = entity.location();
+            PetBook.noteShownName(pet, entity.customName());
             book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
             book.flush();
             brains.remove(entity.uuid());
@@ -371,6 +376,7 @@ public final class Pets implements ArborMod {
             }
             EntityHandle entity = live.get();
             Location at = entity.location();
+            PetBook.noteShownName(pet, entity.customName());
             book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
             if (pet.mode != PetMode.FOLLOW) {
                 continue;
@@ -635,6 +641,7 @@ public final class Pets implements ArborMod {
                 String old = pet.name;
                 PetRecord next = book.copyOf(pet);
                 next.name = v.name;
+                PetBook.noteShownName(next, Optional.empty());   // the new name replaces a name tag's
                 try {
                     book.commit(next);
                 } catch (RuntimeException e) {
