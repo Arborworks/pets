@@ -178,7 +178,7 @@ wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
 
 # setfree asks first: nothing happens until the same command plus confirm
-echo "execute at PetOwner run summon minecraft:pig ~1 ~ ~2 {Tags:[\"petc\"]}" >&3
+echo "execute at PetOwner run summon minecraft:pig ~1 ~ ~2 {Tags:[\"petf\"]}" >&3
 for _ in $(seq 1 30); do [ "$(grep -c 'added (pig)' owner.log)" -ge 3 ] && break; sleep 1; done
 sleep 1
 as PetOwner pets tame
