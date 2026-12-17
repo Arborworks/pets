@@ -48,7 +48,7 @@ public final class Pets implements ArborMod {
             "/pets follow | stay | wander - what the selected pet does; /pets call - bring it to you",
             "/pets info | locate | rename <name> - about the selected pet",
             "/pets lock | unlock - let others interact or not; /pets setfree - give it up for good (asks you to confirm)",
-            "/pets release-all [all] - free all your pets (all: administrators, everyone's)");
+            "/pets release-all [all] - free all your pets (asks you to confirm; all: administrators, everyone's)");
 
 
     /** Record key: the mob already had this player as its game owner when the mod took it in. */
@@ -436,12 +436,18 @@ public final class Pets implements ArborMod {
                 .executes(s -> run(s, "tame", s.args().has("cancel") ? "cancel" : "")));
         root.literal("select", c -> c.argument("name", ArgType.WORD).executes(s -> run(s, "select", s.args().string("name"))));
         root.literal("rename", c -> c.argument("name", ArgType.WORD).executes(s -> run(s, "rename", s.args().string("name"))));
-        root.literal("release-all", c -> c.optionalArgument("who", ArgType.choice("all"))
-                .executes(s -> run(s, "release-all", s.args().has("who") ? "all" : "")));
-        for (String sub : List.of("list", "info", "follow", "stay", "wander", "call", "locate", "lock", "unlock", "setfree")) {
+        root.literal("release-all", c -> c.optionalArgument("first", ArgType.WORD).optionalArgument("second", ArgType.WORD)
+                .executes(s -> run(s, "release-all", words(s, "first", "second"))));
+        root.literal("setfree", c -> c.optionalArgument("confirm", ArgType.WORD).optionalArgument("pet", ArgType.WORD)
+                .executes(s -> run(s, "setfree", words(s, "confirm", "pet"))));
+        for (String sub : List.of("list", "info", "follow", "stay", "wander", "call", "locate", "lock", "unlock")) {
             root.literal(sub, c -> c.executes(s -> run(s, sub, "")));
         }
         root.executes(this::help);
+    }
+
+    private static String words(CommandSender s, String a, String b) {
+        return ((s.args().has(a) ? s.args().string(a) : "") + " " + (s.args().has(b) ? s.args().string(b) : "")).trim();
     }
 
     private void help(CommandSender s) {
@@ -473,6 +479,7 @@ public final class Pets implements ArborMod {
             }
             case "list" -> list(s, p);
             case "select" -> select(s, p, arg);
+            case "setfree" -> setFree(s, p, arg);
             default -> selectedCommand(s, p, sub, arg);
         }
     }
@@ -555,22 +562,6 @@ public final class Pets implements ArborMod {
                 say(s, pet.name + " is now " + (lock ? "locked: only you can interact with it." : "unlocked."));
                 log.info(p.name() + (lock ? " locked " : " unlocked ") + pet.name);
             }
-            case "setfree" -> {
-                String target = "setfree " + pet.id;
-                if (!firstWord(arg).equalsIgnoreCase("confirm")) {
-                    confirm.ask(p.uuid(), target);
-                    Confirm.prompt(p, "Set " + pet.name + " free? It becomes a normal mob again and is no longer yours or protected. "
-                            + "This cannot be undone.", "pets setfree confirm");
-                    log.info(p.name() + " was asked to confirm setting " + pet.name + " free");
-                } else if (!confirm.take(p.uuid(), target)) {
-                    say(s, "Nothing to confirm: run /pets setfree first (a request lasts " + Confirm.TTL_SECONDS
-                            + " seconds). " + pet.name + " is still yours.");
-                } else if (live.isEmpty()) {
-                    say(s, pet.name + " cannot be found: it is not loaded (last seen " + lastSeen(pet) + ").");
-                } else {
-                    reach(s, p, pet, live.get(), sub);
-                }
-            }
             default -> {
                 if (live.isEmpty()) {
                     say(s, pet.name + " cannot be found: it is not loaded (last seen " + lastSeen(pet) + ").");
@@ -578,6 +569,49 @@ public final class Pets implements ArborMod {
                     reach(s, p, pet, live.get(), sub);
                 }
             }
+        }
+    }
+
+    /**
+     * {@code /pets setfree} asks about the selected pet and names it in the [Confirm] command; {@code /pets setfree confirm <pet>}
+     * acts only on that pet, and only if the question was about it (a pet that has since been renamed, freed or lost is refused).
+     */
+    private void setFree(CommandSender s, Player p, String arg) {
+        String[] w = arg.isEmpty() ? new String[0] : arg.split(" ");
+        if (w.length == 0) {
+            Optional<PetRecord> sel = book.selectedOf(p.uuid());
+            if (sel.isEmpty()) {
+                say(s, "Select a pet first: /pets select <name> or right-click one."
+                        + (book.ownedBy(p.uuid()).isEmpty() ? " You have no pets yet: /pets tame starts taming." : " Your pets: " + petNames(p) + "."));
+                return;
+            }
+            PetRecord pet = sel.get();
+            if (Access.authorize(Access.Command.RELEASE, pet, p.uuid().toString(), null) != Access.Result.OK) {
+                say(s, pet.name + " is not yours to command.");
+                return;
+            }
+            confirm.ask(p.uuid(), "setfree " + pet.id);
+            Confirm.prompt(p, "Set " + pet.name + " free? It becomes a normal mob again and is no longer yours or protected. "
+                    + "This cannot be undone.", "pets setfree confirm " + pet.name);
+            log.info(p.name() + " was asked to confirm setting " + pet.name + " free");
+            return;
+        }
+        Optional<PetRecord> asked = w.length == 2 && w[0].equalsIgnoreCase("confirm") ? book.named(p.uuid(), w[1]) : Optional.empty();
+        if (asked.isEmpty() || !confirm.take(p.uuid(), "setfree " + asked.get().id)) {
+            say(s, "Nothing to confirm: run /pets setfree first (a request lasts " + Confirm.TTL_SECONDS
+                    + " seconds, and it is for the pet it named).");
+            return;
+        }
+        PetRecord pet = asked.get();
+        if (Access.authorize(Access.Command.RELEASE, pet, p.uuid().toString(), null) != Access.Result.OK) {
+            say(s, pet.name + " is not yours to command.");
+            return;
+        }
+        Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
+        if (live.isEmpty()) {
+            say(s, pet.name + " cannot be found: it is not loaded (last seen " + lastSeen(pet) + ").");
+        } else {
+            reach(s, p, pet, live.get(), "setfree");
         }
     }
 
@@ -680,7 +714,13 @@ public final class Pets implements ArborMod {
      * released by the entity load event when its chunk next loads, while the mod is still installed.
      */
     private void releaseAll(CommandSender s, String arg) {
-        boolean everyone = arg.equalsIgnoreCase("all");
+        String[] w = arg.isEmpty() ? new String[0] : arg.split(" ");
+        boolean everyone = w.length > 0 && w[0].equalsIgnoreCase("all");
+        boolean confirmed = w.length > 0 && w[w.length - 1].equalsIgnoreCase("confirm");
+        if (w.length > (everyone ? 1 : 0) + (confirmed ? 1 : 0) || (w.length > 0 && !everyone && !confirmed)) {
+            say(s, "Usage: /pets release-all" + (s.hasPermission(3) ? " [all]" : "") + " (it asks first, then /pets release-all confirm).");
+            return;
+        }
         if (everyone && !s.hasPermission(3)) {
             say(s, "Only an administrator (level 3) can release everyone's pets.");
             return;
@@ -688,6 +728,35 @@ public final class Pets implements ArborMod {
         Optional<Player> who = s.player();
         if (!everyone && who.isEmpty()) {
             say(s, "From the console use /pets release-all all.");
+            return;
+        }
+        // The question names how many pets and which; the confirmation only works for that same set.
+        List<PetRecord> affected = book.all().stream()
+                .filter(pet -> everyone || Access.authorize(Access.Command.RELEASE, pet, who.get().uuid().toString(), null) == Access.Result.OK)
+                .sorted(java.util.Comparator.comparing(pet -> pet.id)).toList();
+        String key = "release-all " + (everyone ? "all " : "") + String.join(",", affected.stream().map(pet -> pet.id).toList());
+        UUID asker = who.map(Player::uuid).orElse(new UUID(0, 0));
+        String command = "pets release-all " + (everyone ? "all " : "") + "confirm";
+        if (!confirmed) {
+            if (affected.isEmpty()) {
+                say(s, everyone ? "There are no pets to free." : "You have no pets to free.");
+                return;
+            }
+            confirm.ask(asker, key);
+            String names = String.join(", ", affected.stream().limit(10).map(pet -> pet.name).toList()) + (affected.size() > 10 ? ", ..." : "");
+            String what = "Set " + (everyone ? "ALL " : "all ") + affected.size() + " " + (everyone ? "players' " : "your ") + "pets free (" + names
+                    + ")? They become normal mobs again and are no longer protected. This cannot be undone.";
+            if (who.isPresent()) {
+                Confirm.prompt(who.get(), what, command);
+            } else {
+                say(s, what + " To go ahead, type /" + command + " within " + Confirm.TTL_SECONDS + " seconds.");
+            }
+            log.info(s.name() + " was asked to confirm release-all" + (everyone ? " (all)" : "") + " of " + affected.size() + " pets");
+            return;
+        }
+        if (!confirm.take(asker, key)) {
+            say(s, "Nothing to confirm: run /pets release-all" + (everyone ? " all" : "") + " first (a request lasts " + Confirm.TTL_SECONDS
+                    + " seconds, and it is for the pets it listed; your pets have changed since if you see this after asking).");
             return;
         }
         int released = 0;

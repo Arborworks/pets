@@ -150,14 +150,16 @@ for S in $SCENARIOS; do
       as PetOwner pets select Pig4; wait_for 'reply to PetOwner: Selected Pig4\.' 20
       as PetOwner pets lock;        wait_for 'PetOwner locked Pig4' 20
       as PetOwner pets select Pig3; wait_for 'reply to PetOwner: Selected Pig3\.' 20
-      as PetOwner pets setfree;     wait_for 'PetOwner set Pig3 free' 20
+      as PetOwner pets setfree;     wait_for 'PetOwner was asked to confirm setting Pig3 free' 20
+      as PetOwner pets setfree confirm Pig3; wait_for 'PetOwner set Pig3 free' 20
       ;;
     D|E)
       echo "kill @e[tag=p1,limit=1]" >&3
       wait_for 'pet Pig (.*) died: record removed' 30
       ;;
     F|G)
-      as PetOwner pets release-all; wait_for 'reply to PetOwner: Released 3 pets' 30
+      as PetOwner pets release-all; wait_for 'PetOwner was asked to confirm release-all of 3 pets' 30
+      as PetOwner pets release-all confirm; wait_for 'reply to PetOwner: Released 3 pets' 30
       ;;
   esac
   if [ "$S" = B ] || [ "$S" = E ] || [ "$S" = G ]; then

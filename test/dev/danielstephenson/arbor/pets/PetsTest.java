@@ -128,6 +128,7 @@ public final class PetsTest {
         sender.put("player", a -> Optional.of(player(bob, "Bob")));
         sender.put("name", a -> "Bob");
         m.invoke(pets, Fakes.proxy(dev.danielstephenson.arbor.api.CommandSender.class, sender), "");
+        m.invoke(pets, Fakes.proxy(dev.danielstephenson.arbor.api.CommandSender.class, sender), "confirm");
         check(!entities.of(mine.id).values.containsKey("pet"), "release-all freed the pet");
         check(bob.equals(mine.owner), "release-all leaves the game's own owner of a wolf that was tamed before the mod: " + mine.owner);
 
@@ -146,6 +147,7 @@ public final class PetsTest {
         check(entities.of(far.id).values.containsKey("pet"), "tamed");
         live.clear();   // its chunk is unloaded now
         m.invoke(pets, Fakes.proxy(dev.danielstephenson.arbor.api.CommandSender.class, sender), "");
+        m.invoke(pets, Fakes.proxy(dev.danielstephenson.arbor.api.CommandSender.class, sender), "confirm");
         check(entities.of(far.id).values.get("pet").contains("pending-release"), "pending is written before the reply");
         pets = load(server, entities, live);   // the server restarts before the chunk loads
         far.owner = bob;

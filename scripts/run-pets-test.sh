@@ -193,7 +193,10 @@ wait_for 'PetOwner was asked to confirm setting Pig free' 20
 if grep -q 'PetOwner set Pig free' console.log; then echo "setfree acted without confirm" >&2; exit 1; fi
 as PetOwner pets list
 wait_for ' - Pig (pig, .*selected)' 20
-as PetOwner pets setfree confirm
+as PetOwner pets setfree confirm Pigeon
+sleep 3   # a confirmation for another name does nothing
+if grep -q 'PetOwner set Pig free' console.log; then echo "setfree acted for a pet it did not ask about" >&2; exit 1; fi
+as PetOwner pets setfree confirm Pig
 wait_for 'PetOwner set Pig free' 20
 echo "proof: setfree asked first and only confirm freed the pet"
 # a wolf with a fixed uuid, left wild in the world; its pet record is seeded below, before the restart
@@ -253,6 +256,8 @@ echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Sitting: 1b' && { echo "FAIL: the wolf still sits after follow" >&2; exit 1; }
 as PetOwner pets setfree
+wait_for 'PetOwner was asked to confirm setting Fang free' 20
+as PetOwner pets setfree confirm Fang
 wait_for 'PetOwner set Fang free' 20
 seen_data=$(grep -c 'has the following entity data' console2.log || true)
 echo "data get entity @e[tag=petwolf,limit=1]" >&3
