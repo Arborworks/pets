@@ -289,6 +289,8 @@ sleep 1
 pigdata_fresh console2.log
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Invulnerable: 1b' || { echo "missing: Invulnerable set before release" >&2; exit 1; }
 as PetOwner pets release-all
+wait_for 'PetOwner was asked to confirm release-all of 2 pets' 20
+as PetOwner pets release-all confirm
 wait_for 'release-all by PetOwner: released 1, unreachable 1, pending 1' 20
 wait_for '1 pending until their chunk next loads' 20
 grep -q 'pending-release' arbor-data/pets/entities/*.properties || { echo "FAIL: no pending mark was written" >&2; exit 1; }
