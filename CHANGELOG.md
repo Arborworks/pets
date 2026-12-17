@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `/pets setfree` asks first: the reply has a clickable [Confirm] (or the command to type) that runs `/pets setfree confirm <pet>`, valid for 30 seconds for the pet it named (the question names that pet, not whichever is selected later). `confirm` without a matching request does nothing.
+- `/pets release-all [all]` asks first too: the question says how many pets and which; `/pets release-all [all] confirm` acts only if the same pets are still affected. Scripts or command blocks that ran these commands now get a question.
+
 ## 0.2.1 (2026-12-16)
 
 - Fixed: after a server crash, a pet that had been set free could come back named, frozen and owned by nobody, and a pet that had died could come back without its record. A freed pet is cleaned again when it loads; a dead pet that the older world save brings back is its owner's pet again.

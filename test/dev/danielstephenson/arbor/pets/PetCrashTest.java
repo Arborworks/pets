@@ -233,6 +233,21 @@ public final class PetCrashTest {
             interact.accept(Fakes.proxy(EntityInteractEvent.class, Map.of("player", a -> p, "target", a -> m.handle(), "hand", a -> "MAIN_HAND")));
         }
 
+        /** /pets setfree asks first, then the confirmation names the pet the question named. */
+        void setFree(UUID who, String name) throws Exception {
+            command(who, name, "setfree", "");
+            Field f = Pets.class.getDeclaredField("book");
+            f.setAccessible(true);
+            PetBook book = (PetBook) f.get(pets);
+            command(who, name, "setfree", "confirm " + book.selectedOf(who).orElseThrow().name);
+        }
+
+        /** /pets release-all asks first, then the same command plus confirm acts. */
+        void releaseAll(UUID who, String name) throws Exception {
+            command(who, name, "release-all", "");
+            command(who, name, "release-all", "confirm");
+        }
+
         void command(UUID who, String name, String sub, String arg) throws Exception {
             Method m = Pets.class.getDeclaredMethod("run", CommandSender.class, String.class, String.class);
             m.setAccessible(true);
@@ -491,17 +506,17 @@ public final class PetCrashTest {
         });
         run("set free (cow that was staying)", "is free", new Scene() {
             @Override public void setup(H h) throws Exception { h.mob(false); h.tame(ALICE, "Alice", h.world.mobs.values().iterator().next()); h.command(ALICE, "Alice", "stay", ""); }
-            @Override public void act(H h) throws Exception { h.command(ALICE, "Alice", "setfree", ""); }
+            @Override public void act(H h) throws Exception { h.setFree(ALICE, "Alice"); }
         });
         run("set free (wolf)", "is free", new Scene() {
             @Override public void setup(H h) throws Exception { tamedWolf.setup(h); }
-            @Override public void act(H h) throws Exception { h.command(ALICE, "Alice", "setfree", ""); }
+            @Override public void act(H h) throws Exception { h.setFree(ALICE, "Alice"); }
         });
         run("release-all, two live pets", "Released 2", new Scene() {
             @Override public void setup(H h) throws Exception {
                 for (int i = 0; i < 2; i++) { Mob m = h.mob(i == 0); h.tame(ALICE, "Alice", m); }
             }
-            @Override public void act(H h) throws Exception { h.command(ALICE, "Alice", "release-all", ""); }
+            @Override public void act(H h) throws Exception { h.releaseAll(ALICE, "Alice"); }
         });
         run("release-all with one pet in an unloaded chunk", "pending", new Scene() {
             @Override public void setup(H h) throws Exception { tamedWolf.setup(h); }
@@ -509,7 +524,7 @@ public final class PetCrashTest {
                 Mob m = h.world.mobs.values().iterator().next();
                 m.alive = false;   // its chunk is unloaded: the server cannot reach it (the file still holds it)
                 try {
-                    h.command(ALICE, "Alice", "release-all", "");
+                    h.releaseAll(ALICE, "Alice");
                 } finally {
                     m.alive = true;
                 }
@@ -521,11 +536,47 @@ public final class PetCrashTest {
         });
         runMigration();
         runNamesGivenByPlayers();
+        runConfirmBinding();
         if (failures > 0) {
             System.out.println(failures + " failure(s) in " + cases + " checks");
             System.exit(1);
         }
         System.out.println("PetCrashTest: PASS (" + cases + " checks)");
+    }
+
+    /** The confirmation frees only the pet the question named, and release-all acts only after its question. */
+    static void runConfirmBinding() throws Exception {
+        H h = new H(new Disk(), new World());
+        h.start();
+        Field limit = Pets.class.getDeclaredField("petLimit");
+        limit.setAccessible(true);
+        limit.setInt(h.pets, 5);
+        Mob first = h.mob(false);
+        h.tame(ALICE, "Alice", first);
+        Mob second = h.mob(false);
+        h.tame(ALICE, "Alice", second);
+        Field f = Pets.class.getDeclaredField("book");
+        f.setAccessible(true);
+        PetBook book = (PetBook) f.get(h.pets);
+        check(book.ownedBy(ALICE).size() == 2, "two pets tamed: " + h.replies);
+        book.select(ALICE, UUID.fromString(book.ownedBy(ALICE).get(0).id));
+        PetRecord asked = book.selectedOf(ALICE).orElseThrow();
+        PetRecord other = book.ownedBy(ALICE).stream().filter(r -> !r.id.equals(asked.id)).findFirst().orElseThrow();
+        h.command(ALICE, "Alice", "setfree", "");
+        check(h.replies.stream().anyMatch(r -> r.contains(asked.name)) || book.ownedBy(ALICE).size() == 2, "the question was asked");
+        h.replies.clear();
+        h.command(ALICE, "Alice", "setfree", "confirm " + other.name);
+        check(h.replies.stream().anyMatch(r -> r.contains("Nothing to confirm")), "a confirm for another pet does nothing");
+        check(book.ownedBy(ALICE).size() == 2, "no pet was freed by the wrong confirm");
+        h.command(ALICE, "Alice", "setfree", "confirm " + asked.name);
+        check(book.ownedBy(ALICE).size() == 1 && book.ownedBy(ALICE).get(0).id.equals(other.id), "the asked pet, and only it, was freed");
+        h.replies.clear();
+        h.command(ALICE, "Alice", "release-all", "confirm");
+        check(h.replies.stream().anyMatch(r -> r.contains("Nothing to confirm")) && book.ownedBy(ALICE).size() == 1, "release-all confirm without a question does nothing");
+        h.command(ALICE, "Alice", "release-all", "");
+        check(book.ownedBy(ALICE).size() == 1, "release-all only asks");
+        h.command(ALICE, "Alice", "release-all", "confirm");
+        check(book.ownedBy(ALICE).isEmpty(), "release-all confirm after the question frees the pets");
     }
 
     /** A name a player gives with a vanilla name tag stays: on an animal set free before a kill, and on a pet. */
@@ -535,7 +586,7 @@ public final class PetCrashTest {
         Mob cow = h.mob(false);
         h.tame(ALICE, "Alice", cow);
         World saved = h.world.copy();
-        h.command(ALICE, "Alice", "setfree", "");
+        h.setFree(ALICE, "Alice");
         H r = new H(h.disk.copy(), saved);          // killed before the world was saved
         r.start();
         r.loadWorld();

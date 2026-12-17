@@ -21,8 +21,8 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 | `/pets follow` / `stay` / `wander` | Follow: walks to you with its own navigation when more than `follow-distance` blocks away (teleported only past `teleport-distance`, in another dimension, or with no path), checked each second. Stay: a wolf, cat or parrot sits through the game's own sit flag (AI stays on); any other mob gets NoAI. Wander: AI on, standing. |
 | `/pets call` | Teleport the selected pet to you. |
 | `/pets lock` / `unlock` | A locked pet refuses every other player's right-click. |
-| `/pets setfree` | Give the selected pet back to vanilla and forget it. |
-| `/pets release-all [all]` | Clear name, persistence, NoAI and Invulnerable on all your pets (with `all`, level 3 or the console: everyone's). Run it before removing the mod. |
+| `/pets setfree` | Give the selected pet back to vanilla and forget it. Asks first, naming the pet, with a clickable **[Confirm]** that runs `/pets setfree confirm <pet>` (valid for 30 seconds, for that pet only); `confirm` without a matching request does nothing. |
+| `/pets release-all [all]` | Clear name, persistence, NoAI and Invulnerable on all your pets (with `all`, level 3 or the console: everyone's). Asks first (how many pets, which), then `/pets release-all [all] confirm` acts if the same pets are still affected. Run it before removing the mod. |
 
 ### In the game (Arbor 0.8.0 pets AI pack)
 

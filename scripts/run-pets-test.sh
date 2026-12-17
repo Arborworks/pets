@@ -7,7 +7,8 @@
 #     ARBOR_SERVER_DIR=<empty folder with the accepted eula.txt> scripts/run-pets-test.sh
 #
 # 1. Tame by right-click, rename, stay (NoAI set on the real entity), lock: the other player's click is
-#    refused and the other player's damage is cancelled; a second pet's death removes its record.
+#    refused and the other player's damage is cancelled; a second pet's death removes its record;
+#    /pets setfree asks first (confirm without a request does nothing) and only the confirm frees the pet.
 # 2. Same world after a restart: the record and the lock survived; release-all clears the flags.
 # 3. The mod removed (the plain game): the world loads with no ERROR line.
 # Loopback only (127.0.0.1), offline mode; the server is stopped by its own PID every time.
@@ -176,6 +177,28 @@ echo "kill @e[tag=petb,limit=1]" >&3
 wait_for 'pet Pig (.*) died: record removed' 30
 echo "proof: a pet's death removed its record"
 
+# setfree asks first: nothing happens until the same command plus confirm
+echo "execute at PetOwner run summon minecraft:pig ~1 ~ ~2 {Tags:[\"petf\"]}" >&3
+for _ in $(seq 1 30); do [ "$(grep -c 'added (pig)' owner.log)" -ge 3 ] && break; sleep 1; done
+sleep 1
+as PetOwner pets tame
+wait_for 'Right-click the mob you want to tame' 20
+cue PetOwner interact
+for _ in $(seq 1 30); do [ "$(grep -c 'PetOwner tamed minecraft:pig' console.log)" -ge 3 ] && break; sleep 1; done
+[ "$(grep -c 'PetOwner tamed minecraft:pig' console.log)" -ge 3 ] || { echo "third pet was not tamed" >&2; exit 1; }
+as PetOwner pets setfree confirm
+wait_for 'Nothing to confirm: run /pets setfree first' 20
+as PetOwner pets setfree
+wait_for 'PetOwner was asked to confirm setting Pig free' 20
+if grep -q 'PetOwner set Pig free' console.log; then echo "setfree acted without confirm" >&2; exit 1; fi
+as PetOwner pets list
+wait_for ' - Pig (pig, .*selected)' 20
+as PetOwner pets setfree confirm Pigeon
+sleep 3   # a confirmation for another name does nothing
+if grep -q 'PetOwner set Pig free' console.log; then echo "setfree acted for a pet it did not ask about" >&2; exit 1; fi
+as PetOwner pets setfree confirm Pig
+wait_for 'PetOwner set Pig free' 20
+echo "proof: setfree asked first and only confirm freed the pet"
 # a wolf with a fixed uuid, left wild in the world; its pet record is seeded below, before the restart
 echo "execute at PetOwner run summon minecraft:wolf ~-2 ~ ~ {UUID:[I;1578762240,16384,-2147483648,7],Tags:[\"petwolf\"]}" >&3
 sleep 2
@@ -233,6 +256,8 @@ echo "data get entity @e[tag=petwolf,limit=1]" >&3
 for _ in $(seq 1 20); do [ "$(grep -c 'has the following entity data' console2.log)" -gt "$seen_data" ] && break; sleep 1; done
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Sitting: 1b' && { echo "FAIL: the wolf still sits after follow" >&2; exit 1; }
 as PetOwner pets setfree
+wait_for 'PetOwner was asked to confirm setting Fang free' 20
+as PetOwner pets setfree confirm Fang
 wait_for 'PetOwner set Fang free' 20
 seen_data=$(grep -c 'has the following entity data' console2.log || true)
 echo "data get entity @e[tag=petwolf,limit=1]" >&3
@@ -264,6 +289,8 @@ sleep 1
 pigdata_fresh console2.log
 grep 'has the following entity data' console2.log | tail -1 | grep -q 'Invulnerable: 1b' || { echo "missing: Invulnerable set before release" >&2; exit 1; }
 as PetOwner pets release-all
+wait_for 'PetOwner was asked to confirm release-all of 2 pets' 20
+as PetOwner pets release-all confirm
 wait_for 'release-all by PetOwner: released 1, unreachable 1, pending 1' 20
 wait_for '1 pending until their chunk next loads' 20
 grep -q 'pending-release' arbor-data/pets/entities/*.properties || { echo "FAIL: no pending mark was written" >&2; exit 1; }
