@@ -164,8 +164,9 @@ public final class PetsTest {
         startTaming(pets, bob);
         interact.accept(click(player(bob, "Bob"), sitter.handle()));
         PetRecord rec = ((PetBook) bookF.get(pets)).get(sitter.id).get();
+        rec = ((PetBook) bookF.get(pets)).copyOf(rec);
         rec.mode = dev.danielstephenson.arbor.pets.petcore.PetMode.STAY;
-        ((PetBook) bookF.get(pets)).changed(rec);
+        ((PetBook) bookF.get(pets)).commit(rec);
         pets = load(server, entities, live);   // restart
         sitter.sitting = false;                // the game lost the flag
         loaded.accept(sitter.handle());

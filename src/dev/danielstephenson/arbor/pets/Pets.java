@@ -86,7 +86,14 @@ public final class Pets implements ArborMod {
         context.events().onEntityLoad(this::loaded);
         context.events().onEntityUnload(this::unloaded);
         context.events().onEntityRemove(this::removed);
-        context.events().onWorldSaved(w -> book.flush());
+        context.events().onWorldSaved(w -> {
+            book.flush();
+            try {
+                book.worldSaved(w.shutdown());
+            } catch (RuntimeException e) {
+                log.warn("could not clear the finished tombstones: " + e.getMessage());
+            }
+        });
         context.events().onServerStopping(s -> book.flush());
         context.scheduler().runEvery(20, this::upkeep);
         registerCommands(context);
@@ -165,16 +172,7 @@ public final class Pets implements ArborMod {
                     tell(who, "That " + kind + " already belongs to another player.");
                     return;
                 }
-                if (!target.setPersistent(true)) {
-                    tell(who, "A " + kind + " cannot be tamed.");
-                    return;
-                }
-                if (target.tameable()) {
-                    target.setOwner(who.uuid());   // the game's own owner and tame flag: vanilla data, saved by the game
-                }
                 String name = freeName(who, capitalise(kind));
-                target.setCustomName(name);
-                target.setCustomNameVisible(true);
                 Location at = target.location();
                 PetRecord pet = new PetRecord();
                 pet.id = target.uuid().toString();
@@ -187,14 +185,47 @@ public final class Pets implements ArborMod {
                     pet.extra.put(GAME_OWNER, "1");   // it was already this player's in the game: letting it go keeps that
                 }
                 book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
-                book.put(pet);
-                book.select(who.uuid(), target.uuid());
+                // the record first: a stop after it leaves a record whose animal is repaired when it loads; the other
+                // order leaves a named, owned animal that no record knows. A failed write changes nothing.
+                try {
+                    book.put(pet);
+                } catch (RuntimeException e) {
+                    saveFailed(who, "taming " + kind, e);
+                    return;
+                }
+                if (!target.setPersistent(true)) {
+                    book.discard(target.uuid());
+                    tell(who, "A " + kind + " cannot be tamed.");
+                    return;
+                }
+                if (target.tameable()) {
+                    target.setOwner(who.uuid());   // the game's own owner and tame flag: vanilla data, saved by the game
+                }
+                target.setCustomName(name);
+                target.setCustomNameVisible(true);
+                applyMode(target, pet);
+                try {
+                    book.select(who.uuid(), target.uuid());
+                } catch (RuntimeException e) {
+                    log.warn("tamed " + name + " but could not remember the selection: " + e.getMessage());
+                }
                 tell(who, "You tamed the " + kind + ". It is called " + name + " and is selected: /pets follow, stay or wander tells it what to do (/pets help lists more).");
                 log.info(who.name() + " tamed " + target.typeId() + " as " + name + " (" + pet.id + "), persistent "
                         + target.persistent());
             }
             default -> tell(who, "You cannot tame that.");
         }
+    }
+
+    /** A save failed (disk full, no permission): nothing was changed, and the player is told so. */
+    private void saveFailed(Player who, String what, RuntimeException e) {
+        tell(who, "That could not be saved (" + what + "): nothing was changed. The server log says why.");
+        log.warn("could not save " + what + " for " + who.name() + ": " + e);
+    }
+
+    private void saveFailed(CommandSender s, String what, RuntimeException e) {
+        say(s, "That could not be saved (" + what + "): nothing was changed. The server log says why.");
+        log.warn("could not save " + what + ": " + e);
     }
 
     private void damage(DamageEvent e) {
@@ -210,14 +241,23 @@ public final class Pets implements ArborMod {
         }
     }
 
+    /** Forgets a dead or removed pet, keeping a tombstone until the world save that holds the removal has passed. */
+    private void goneForGood(PetRecord pet, String kind) {
+        try {
+            book.gone(pet, kind);
+        } catch (RuntimeException e) {
+            log.warn("could not write the record of " + pet.name + " out (" + e + "); it stays on disk and is dropped at the next start if its animal is gone");
+        }
+        brains.remove(UUID.fromString(pet.id));
+    }
+
     private void died(EntityDeath d) {
         Optional<PetRecord> known = book.get(d.entity().uuid());
         if (known.isEmpty()) {
             return;
         }
         PetRecord pet = known.get();
-        book.remove(UUID.fromString(pet.id));
-        brains.remove(UUID.fromString(pet.id));
+        goneForGood(pet, "died");
         log.info("pet " + pet.name + " (" + pet.id + ") died: record removed");
         server().player(UUID.fromString(pet.owner)).ifPresent(p -> p.sendMessage("Your pet " + pet.name + " has died."));
     }
@@ -229,13 +269,15 @@ public final class Pets implements ArborMod {
     private void loaded(EntityHandle entity) {
         Optional<PetRecord> known = book.get(entity.uuid());
         if (known.isEmpty()) {
-            return;
+            known = comesBack(entity);
+            if (known.isEmpty()) {
+                return;
+            }
         }
         PetRecord pet = known.get();
         if (PetBook.pending(pet)) {
             clearFlags(entity, pet);
-            book.remove(entity.uuid());
-            brains.remove(entity.uuid());
+            goneForGood(pet, "freed");
             log.info("pet " + pet.name + " (" + pet.id + ") loaded: released (pending release-all), " + book.pendingCount() + " still pending");
             return;
         }
@@ -244,16 +286,51 @@ public final class Pets implements ArborMod {
         if (owner != null && entity.tameable() && entity.ownerId().isEmpty()) {
             entity.setOwner(owner);   // the game lost the owner (a copied or recreated mob): the record puts it back
         }
+        if (!PetBook.shownName(pet).equals(entity.customName().orElse(null))) {
+            entity.setCustomName(PetBook.shownName(pet));   // the record is newer than the world save (or the other way round): the record wins
+            log.info("pet " + pet.name + " (" + pet.id + ") loaded with another name: set to the record's");
+        }
+        entity.setCustomNameVisible(true);
         applyMode(entity, pet);
         Location at = entity.location();
         book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
         log.info("pet " + pet.name + " (" + pet.id + ") loaded: re-attached, mode " + modeName(pet) + ", sitting " + entity.sitting());
     }
 
+    /**
+     * An animal loads that has no record, but this mod let one go: a pet that died or was set free after the animal's
+     * chunk was last saved. A dead pet's record is put back (the world save is older than its death, so the pet is alive
+     * again as it was); a freed pet is cleaned of the flags the mod set. Nothing is deleted.
+     */
+    private Optional<PetRecord> comesBack(EntityHandle entity) {
+        Optional<PetRecord> freed = book.tombstone(entity.uuid(), "freed");
+        if (freed.isPresent()) {
+            if (book.goneThisRun(entity.uuid())) {
+                return Optional.empty();   // cleaned in this run already: what it carries now came later and stays
+            }
+            clearFlags(entity, freed.get());
+            book.cleanedAgain(entity.uuid());
+            log.info("animal " + entity.uuid() + " was set free before its chunk was saved: cleared again");
+            return Optional.empty();
+        }
+        Optional<PetRecord> died = book.tombstone(entity.uuid(), "died");
+        if (died.isPresent()) {
+            try {
+                book.put(died.get());
+                log.info("pet " + died.get().name + " (" + entity.uuid() + ") is back: the world save is older than its death, record restored");
+                return Optional.of(died.get());
+            } catch (RuntimeException e) {
+                log.warn("could not restore the record of " + died.get().name + ": " + e + " (the tombstone stays)");
+            }
+        }
+        return Optional.empty();
+    }
+
     /** The chunk is going away: remember exactly where the pet was, so /pets locate is right while it is unloaded. */
     private void unloaded(EntityHandle entity) {
         book.get(entity.uuid()).ifPresent(pet -> {
             Location at = entity.location();
+            PetBook.noteShownName(pet, entity.customName());
             book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
             book.flush();
             brains.remove(entity.uuid());
@@ -264,8 +341,7 @@ public final class Pets implements ArborMod {
     /** The entity is gone for good (any cause): forget it. Arbor deletes the per-entity record right after. */
     private void removed(EntityHandle entity) {
         book.get(entity.uuid()).ifPresent(pet -> {
-            book.remove(entity.uuid());
-            brains.remove(entity.uuid());
+            goneForGood(pet, "died");
             log.info("pet " + pet.name + " (" + pet.id + ") removed: record dropped");
         });
     }
@@ -300,6 +376,7 @@ public final class Pets implements ArborMod {
             }
             EntityHandle entity = live.get();
             Location at = entity.location();
+            PetBook.noteShownName(pet, entity.customName());
             book.seen(pet, at.dimension(), at.x(), at.y(), at.z());
             if (pet.mode != PetMode.FOLLOW) {
                 continue;
@@ -465,8 +542,14 @@ public final class Pets implements ArborMod {
             case "locate" -> locate(s, pet, live);
             case "lock", "unlock" -> {
                 boolean lock = sub.equals("lock");
-                pet.locked = lock;
-                book.changed(pet);
+                PetRecord next = book.copyOf(pet);
+                next.locked = lock;
+                try {
+                    book.commit(next);
+                } catch (RuntimeException e) {
+                    saveFailed(s, sub, e);
+                    return;
+                }
                 say(s, pet.name + " is now " + (lock ? "locked: only you can interact with it." : "unlocked."));
                 log.info(p.name() + (lock ? " locked " : " unlocked ") + pet.name);
             }
@@ -483,27 +566,29 @@ public final class Pets implements ArborMod {
     /** Commands that need the pet's live entity. */
     private void reach(CommandSender s, Player p, PetRecord pet, EntityHandle entity, String sub) {
         switch (sub) {
-            case "follow" -> {
-                Access.setMode(pet, PetMode.FOLLOW, null);
-                applyMode(entity, pet);
-                book.changed(pet);
-                say(s, pet.name + " will follow you.");
-                log.info(pet.name + " mode follow");
-            }
-            case "wander" -> {
-                Access.setMode(pet, PetMode.WANDER, null);
-                applyMode(entity, pet);
-                book.changed(pet);
-                say(s, pet.name + " will wander freely.");
-                log.info(pet.name + " mode wander");
-            }
-            case "stay" -> {
-                Location at = entity.location();
-                Access.setMode(pet, PetMode.STAY, new Vec3(at.x(), at.y(), at.z()));
-                applyMode(entity, pet);
-                book.changed(pet);
-                say(s, pet.name + " will stay here.");
-                log.info(pet.name + " mode stay: ai enabled " + entity.aiEnabled() + ", sitting " + entity.sitting());
+            case "follow", "wander", "stay" -> {
+                PetRecord next = book.copyOf(pet);
+                switch (sub) {
+                    case "follow" -> Access.setMode(next, PetMode.FOLLOW, null);
+                    case "wander" -> Access.setMode(next, PetMode.WANDER, null);
+                    default -> {
+                        Location at = entity.location();
+                        Access.setMode(next, PetMode.STAY, new Vec3(at.x(), at.y(), at.z()));
+                    }
+                }
+                try {
+                    book.commit(next);   // the record first, then the animal: load applies the record's mode again
+                } catch (RuntimeException e) {
+                    saveFailed(s, sub, e);
+                    return;
+                }
+                applyMode(entity, next);
+                say(s, switch (sub) {
+                    case "follow" -> pet.name + " will follow you.";
+                    case "wander" -> pet.name + " will wander freely.";
+                    default -> pet.name + " will stay here.";
+                });
+                log.info(pet.name + " mode " + sub + ": ai enabled " + entity.aiEnabled() + ", sitting " + entity.sitting());
             }
             case "call" -> {
                 boolean ok = entity.teleport(p.location());
@@ -511,8 +596,14 @@ public final class Pets implements ArborMod {
                 log.info(pet.name + " called: teleported " + ok);
             }
             case "setfree" -> {
+                try {
+                    book.gone(pet, "freed");
+                } catch (RuntimeException e) {
+                    saveFailed(s, "setfree", e);
+                    return;
+                }
                 clearFlags(entity, pet);
-                book.remove(UUID.fromString(pet.id));
+                brains.remove(UUID.fromString(pet.id));
                 say(s, pet.name + " is free: a normal mob again, no longer yours or protected.");
                 log.info(p.name() + " set " + pet.name + " free");
             }
@@ -548,9 +639,16 @@ public final class Pets implements ArborMod {
                     return;
                 }
                 String old = pet.name;
+                PetRecord next = book.copyOf(pet);
+                next.name = v.name;
+                PetBook.noteShownName(next, Optional.empty());   // the new name replaces a name tag's
+                try {
+                    book.commit(next);
+                } catch (RuntimeException e) {
+                    saveFailed(s, "rename", e);
+                    return;
+                }
                 live.get().setCustomName(v.name);
-                pet.name = v.name;
-                book.changed(pet);
                 say(s, old + " is now called " + v.name + ".");
                 log.info(p.name() + " renamed " + old + " to " + v.name + ": custom name " + live.get().customName().orElse("(none)"));
             }
@@ -576,6 +674,7 @@ public final class Pets implements ArborMod {
         }
         int released = 0;
         int unreachable = 0;
+        int failed = 0;
         for (PetRecord pet : book.all()) {
             if (!everyone && Access.authorize(Access.Command.RELEASE, pet, who.get().uuid().toString(), null) != Access.Result.OK) {
                 continue;
@@ -585,17 +684,24 @@ public final class Pets implements ArborMod {
                 continue;
             }
             Optional<EntityHandle> live = server().entity(UUID.fromString(pet.id)).filter(EntityHandle::alive);
-            if (live.isPresent()) {
-                clearFlags(live.get(), pet);
-                book.remove(UUID.fromString(pet.id));
-                released++;
-            } else {
-                book.markPending(pet);
-                unreachable++;
+            try {
+                if (live.isPresent()) {
+                    book.gone(pet, "freed");
+                    clearFlags(live.get(), pet);
+                    brains.remove(UUID.fromString(pet.id));
+                    released++;
+                } else {
+                    book.markPending(pet);
+                    unreachable++;
+                }
+            } catch (RuntimeException e) {
+                failed++;
+                log.warn("release-all: could not save the release of " + pet.name + ": " + e);
             }
         }
         say(s, "Released " + released + " pets (name, persistence, NoAI and Invulnerable cleared)"
-                + (unreachable > 0 ? "; " + unreachable + " pending until their chunk next loads (keep the mod installed until then)." : "."));
+                + (unreachable > 0 ? "; " + unreachable + " pending until their chunk next loads (keep the mod installed until then)" : "")
+                + (failed > 0 ? "; " + failed + " could not be saved and were left as they were" : "") + ".");
         log.info("release-all by " + s.name() + (everyone ? " (all)" : "") + ": released " + released + ", unreachable " + unreachable + ", pending " + unreachable);
     }
 
