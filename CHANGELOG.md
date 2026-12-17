@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-16)
 
 - Fixed: after a server crash, a pet that had been set free could come back named, frozen and owned by nobody, and a pet that had died could come back without its record. A freed pet is cleaned again when it loads; a dead pet that the older world save brings back is its owner's pet again.
 - Fixed: when the server could not save (a full disk), a rename, mode, lock, taming or release was kept in the running game only. Nothing is changed now, and the player is told so.

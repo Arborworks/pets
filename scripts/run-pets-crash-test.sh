@@ -136,10 +136,12 @@ for S in $SCENARIOS; do
   summon_pig p2 2; tame_last Pig2
   summon_pig p3 3; tame_last Pig3
   summon_pig p4 4
-  echo "save-all flush" >&3; wait_for 'Saved the game' 60
+  # let the bot see every pig settle before and after the flush: the interact cue clicks the LAST pig it saw, and in the
+  # first run the bot saw four new entity ids after the flush and the click on p4 timed out; settle time before and after
+  sleep 3; echo "save-all flush" >&3; wait_for 'Saved the game' 60; sleep 5
   case "$S" in
     A|B)
-      echo "execute as @e[tag=p4,limit=1] at PetOwner run tp @s ~1 ~ ~" >&3; sleep 2
+      echo "execute as @e[tag=p4,limit=1] at PetOwner run tp @s ~1 ~ ~" >&3; sleep 6
       tame_last Pig4
       as PetOwner pets select Pig;  wait_for 'reply to PetOwner: Selected Pig\.' 20
       as PetOwner pets rename Ann;  wait_for 'PetOwner renamed Pig to Ann' 20
@@ -185,7 +187,7 @@ for S in $SCENARIOS; do
 import os, re, sys
 scen = os.environ["S_NAME"]
 lst = open("list-%s.txt" % scen).read().splitlines()
-lines = [l.split("reply to PetOwner:", 1)[1].rstrip() for l in lst]   # " - Name (pig, mode[, locked][, selected])"
+lines = [l.split("reply to PetOwner:", 1)[1].strip() for l in lst]   # "- Name (pig, mode[, locked][, selected])"
 ok = True
 def bad(msg):
     global ok
@@ -200,7 +202,7 @@ for tag in ("p1", "p2", "p3", "p4"):
     persistent = "PersistenceRequired: 1b" in nbt
     noai = "NoAI: 1b" in nbt
     def listed(name):
-        return [l for l in lines if l.startswith(" - %s (" % name)]
+        return [l for l in lines if l.startswith("- %s (" % name)]
     if kind == "free":
         name = rest[0] if rest else ""
         if gone: bad("%s: the pig is gone, it should be a plain pig" % tag)
