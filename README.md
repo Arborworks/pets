@@ -18,7 +18,7 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 | `/pets tame` | Arm taming: your next right-click on a mob tames it (`/pets tame cancel` to stop). Players cannot be tamed. |
 | `/pets select <name>` | Select one of your pets. |
 | `/pets list` / `info` / `locate` | Your pets; the selected pet's details; where it is (last seen position if not loaded). |
-| `/pets rename <name>` | One word, at most 20 characters, unique among your pets. |
+| `/pets rename <name>` | One word, at most 16 characters, unique among your pets; `cancel` is reserved. |
 | `/pets follow` / `stay` / `wander` | Follow: walks to you with its own navigation when more than `follow-distance` blocks away (teleported only past `teleport-distance`, in another dimension, or with no path), checked each second. Stay: a wolf, cat or parrot sits through the game's own sit flag (AI stays on); any other mob gets NoAI. Wander: AI on, standing. |
 | `/pets call` | Teleport the selected pet to you. |
 | `/pets lock` / `unlock` | A locked pet refuses every other player's right-click. |
