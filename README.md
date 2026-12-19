@@ -14,6 +14,7 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 
 | Command | What it does |
 | --- | --- |
+| `/pets` / `/pets help` | Lists the commands. |
 | `/pets tame` | Arm taming: your next right-click on a mob tames it (`/pets tame cancel` to stop). Players cannot be tamed. |
 | `/pets select <name>` | Select one of your pets. |
 | `/pets list` / `info` / `locate` | Your pets; the selected pet's details; where it is (last seen position if not loaded). |
@@ -26,12 +27,9 @@ One root, `/pets` (no `/wp` alias). A pet is *selected* by taming it, by `/pets 
 
 ### In the game (Arbor 0.8.0 pets AI pack)
 
-A wolf in `stay` mode sits through the game's own sit flag, and a pig in `follow` mode walks to its owner (screenshots from the real client on a headless display, `scripts/client-steps-pets.sh`):
+A wolf in `stay` mode sits through the game's own sit flag, and a pig in `follow` mode walks to its owner (screenshot from the real client on a headless display, `scripts/client-steps-pets.sh`):
 
-![Rex the wolf sitting next to the player, with the /pets list reply in chat](docs/media/pets-ai-sitting-wolf.png)
-
-![Biscuit the pig, in follow mode, has walked up to the player who moved 15 blocks away](docs/media/pets-ai-follow.png)
-
+![Biscuit the pig, in follow mode, has walked up to the player who moved 15 blocks away; Rex the wolf, in stay mode, sits in the distance; the /pets list reply is in chat](docs/media/pets-ai-follow.png)
 
 `/pets tame` arms taming, and says so; the next right-click on a mob tames it:
 
@@ -73,20 +71,24 @@ Each pet's record (owner, mode, lock, last position) is one pet-core save of one
 without the mod the world holds ordinary mobs; Arbor deletes the file when the entity is removed for good, and a leftover
 one is harmless. When the entity comes into a loaded chunk (after a restart too) the mod finds its record by uuid and
 applies the mode again. Taming a wolf, cat or parrot sets the game's own owner flag, and `stay` its sit flag: those two are
-vanilla data the game saves itself, valid without the mod. The selected pet of each owner stays in `arbor-data/pets/server.properties`.
-`config/pets.properties`: `pet-limit` (10), `follow-distance` (4: how close a following pet stays), `teleport-distance` (24).
+vanilla data the game saves itself, valid without the mod. The selected pet of each owner stays in `arbor-data/pets/server.properties`,
+with a copy of the record of each pet that died or was set free, kept for a while in case a crash brings the animal back.
+`config/pets.properties`: `pet-limit` (10, at least 1), `follow-distance` (4, at least 2: how close a following pet stays),
+`teleport-distance` (24, at least `follow-distance` + 8).
 
 Upgrading from 0.1.0: the old single `save` record is moved into per-entity data on the first start (the old key is kept as
 `save.migrated`; `scripts/run-pets-migrate-test.sh` proves it field by field on a world made by 0.1.0).
 
 ## Removing the mod
 
-Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose the name, persistence,
-NoAI and Invulnerable the mod gave them. Pets in unloaded chunks cannot be reached at once: they are marked pending
+Run `/pets release-all` (or `release-all all` as an administrator) first: pets then lose their name, persistence,
+NoAI and Invulnerable flags (Invulnerable is cleared even though the mod never sets it), and a wolf, cat or parrot tamed
+through the mod stands up and loses its owner; one its owner had tamed in the game before stays theirs. Pets in unloaded chunks cannot be reached at once: they are marked pending
 (in their record, written before the reply), the command says how many, and each is released when its chunk next loads,
 **while the mod is still installed**. The log at start says how many are still pending. Keep the mod until that count
-is 0 (`/pets release-all` reports the pending number again), or the pets stay as the mod left them.
-Even without that, the world loads in the plain game (only vanilla flags were set); `check.sh` proves it.
+is 0 (`/pets release-all`, once confirmed, reports the pending number again), or the pets stay as the mod left them.
+Even without that, the world should load in the plain game, because only vanilla flags were set. `check.sh` does not prove
+this yet: it starts the plain game on a fresh world (issue #10).
 
 ## Not in this first version
 
@@ -95,8 +97,13 @@ lists. See `docs/arbor-api-gaps.md`.
 
 ## Check
 
-`JAVA_HOME=<jdk 25> ARBOR_REPO=<arbor checkout> ./check.sh` builds `pets.jar` and runs a real 26.3 server with
-Arbor's scripted bots (`scripts/run-pets-test.sh`).
+`JAVA_HOME=<jdk 25> ARBOR_REPO=<arbor checkout> ./check.sh` builds `pets.jar`, runs the unit checks that need no game
+(`scripts/unit-test.sh`) and runs a real 26.3 server with Arbor's scripted bots (`scripts/run-pets-test.sh`).
+
+Two more real-server scripts are not part of `check.sh` and are run by hand (their header comments list what they need):
+
+- `scripts/run-pets-crash-test.sh` kills the server right after pet actions and compares every animal with its record after a restart.
+- `scripts/run-pets-migrate-test.sh` starts this version on a world and data made by Pets 0.1.0.
 
 ## Built on pet-core
 
